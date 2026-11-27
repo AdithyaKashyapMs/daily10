@@ -7,7 +7,7 @@ import { NextResponse, type NextRequest } from "next/server";
 const STUDENT_COOKIE = "d10_session";
 const FACULTY_COOKIE = "d10_faculty";
 
-const STUDENT_PAGES = ["/today", "/progress", "/settings", "/assistant"];
+const STUDENT_PAGES = ["/home", "/today", "/progress", "/settings", "/assistant", "/papers", "/notes"];
 
 export function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
@@ -27,7 +27,7 @@ export function middleware(req: NextRequest) {
   }
   // Already signed in: skip the login screen (but let a new student finish their profile).
   if (pathname === "/auth/student" && has(STUDENT_COOKIE) && !search.includes("step=profile")) {
-    return to("/today");
+    return to("/home");
   }
   if (pathname === "/auth/faculty" && has(FACULTY_COOKIE)) {
     return to("/faculty");
@@ -36,5 +36,5 @@ export function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/today/:path*", "/progress/:path*", "/settings/:path*", "/assistant/:path*", "/faculty/:path*", "/auth/:path*"],
+  matcher: ["/home/:path*", "/today/:path*", "/progress/:path*", "/settings/:path*", "/assistant/:path*", "/papers/:path*", "/notes/:path*", "/faculty/:path*", "/auth/:path*"],
 };

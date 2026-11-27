@@ -6,7 +6,7 @@ export type Role = "student" | "faculty";
 
 export type PlanStep = { title: string; status: "pending" | "in_progress" | "done" };
 export type Citation = { id: string; topic: string | null; topic_id: number | null; text: string; year?: number | null };
-export type QuizQuestion = { question_id: number; subject: string; topic_id: number; topic: string; prompt: string; options: string[] };
+export type QuizQuestion = { question_id: number; subject: string; topic_id: number; topic: string; prompt: string; marks: number; minutes: number };
 
 export type AEvent =
   | { type: "conversation"; id: string; title: string }
@@ -14,7 +14,7 @@ export type AEvent =
   | { type: "step"; id: string; tool: string; label: string; status: "running" | "done" | "error"; summary?: string; ms?: number }
   | { type: "plan"; steps: PlanStep[] }
   | { type: "quiz"; question: QuizQuestion }
-  | { type: "answer"; question_id: number; correct: boolean; your_choice: string; correct_option: string; explanation: string; evidence_from_notes: string; next_review: string }
+  | { type: "answer"; question_id: number; scored: number; marks: number; passed: boolean; covered: string[]; partly: string[]; missed: string[]; mistakes: string[]; tip: string; model_answer: string; next_review: string }
   | { type: "confirm"; action_id: string; tool: string; summary: string; args: Record<string, unknown> }
   | { type: "confirm_resolved"; action_id: string; status: "approved" | "rejected" | "expired" }
   | { type: "message"; text: string; citations: Citation[]; unverified: string[] }

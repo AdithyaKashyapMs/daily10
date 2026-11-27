@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Snappy, { type SnappyPose } from "@/components/Snappy";
+import Icon from "@/components/Icon";
 import { getFaculty, isStudent } from "@/lib/session";
 
 const SCENES: { pose: SnappyPose; block: string; step: string; title: string; text: string }[] = [
@@ -56,21 +57,21 @@ export default function HomePage() {
   useEffect(() => {
     // Signed-in users go straight to their own home.
     if (getFaculty()) router.replace("/faculty");
-    else if (isStudent()) router.replace("/today");
+    else if (isStudent()) router.replace("/home");
   }, [router]);
 
   return (
-    <div>
-      <section className="block-sun border-b-[2.5px] border-ink">
-        <div className="mx-auto grid max-w-6xl items-center gap-8 px-4 py-12 sm:px-6 md:grid-cols-[1.2fr_1fr] md:py-20">
+    <div className="bg-surface">
+      <section className="border-b border-line bg-gradient-to-b from-brand-soft/70 to-white">
+        <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 py-14 sm:px-6 md:grid-cols-[1.15fr_1fr] md:py-24">
           <div>
-            <span className="chip mb-5">For every semester · every subject · every student</span>
-            <h1 className="font-display text-5xl font-extrabold leading-[1.05] sm:text-6xl">
+            <span className="chip mb-6 bg-surface">For every semester · every subject · every student</span>
+            <h1 className="font-display text-5xl font-semibold leading-[1.05] tracking-tight sm:text-6xl">
               Ten minutes a day.
               <br />
-              No exam panic.
+              <span className="text-brand">No exam panic.</span>
             </h1>
-            <p className="mt-5 max-w-xl text-lg font-semibold text-ink/80">
+            <p className="mt-6 max-w-xl text-lg leading-relaxed text-ink-soft">
               Most of us study in the last five days before an exam. Daily 10 spreads your whole syllabus across the
               semester, in ten-minute sessions built from your own college notes and past papers.
             </p>
@@ -79,68 +80,73 @@ export default function HomePage() {
               <Link href="/auth/faculty" className="btn btn-white btn-lg">I&apos;m faculty</Link>
             </div>
           </div>
-          <div className="relative flex justify-center md:justify-end">
-            <div className="bubble absolute left-2 top-0 hidden sm:block md:left-6">Just 10 minutes? Easy!</div>
-            <Snappy pose="book" size={250} className="mt-14" />
+
+          {/* A glimpse of a session */}
+          <div className="sticker-lg mx-auto w-full max-w-sm p-5">
+            <div className="flex items-center justify-between text-xs font-semibold text-muted">
+              <span>Today · about 10 minutes</span>
+              <span>3/5</span>
+            </div>
+            <div className="mt-2 flex gap-1">
+              {["bg-mint", "bg-mint", "bg-tomato", "bg-line", "bg-line"].map((c, i) => <span key={i} className={`h-1.5 flex-1 rounded-full ${c}`} />)}
+            </div>
+            <p className="mt-5 text-xs font-semibold text-ink-soft">Operating Systems · Deadlocks</p>
+            <p className="mt-1 font-display text-lg font-semibold leading-snug">Which condition does a resource-allocation graph with a cycle not guarantee?</p>
+            <div className="mt-4 space-y-2 text-sm">
+              <div className="option option-right"><span className="option-letter bg-mint text-white">✓</span>Deadlock, when resources have many instances</div>
+              <div className="option"><span className="option-letter">B</span>Mutual exclusion</div>
+            </div>
+            <div className="mt-4 flex items-center gap-2 rounded-xl bg-plum-soft px-3 py-2 text-sm text-plum">
+              <Icon name="sparkle" size={16} /> Doubt? Ask right beside the question
+            </div>
           </div>
         </div>
       </section>
 
-      <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
-        <h2 className="font-display text-4xl font-extrabold">How it works</h2>
-        <p className="mt-2 text-lg font-semibold text-ink-soft">Three scenes. No all-nighters.</p>
-        <div className="mt-8 grid gap-6 md:grid-cols-3">
+      <section className="mx-auto max-w-6xl px-4 py-20 sm:px-6">
+        <h2 className="font-display text-3xl font-semibold tracking-tight">How it works</h2>
+        <p className="mt-2 text-ink-soft">Three steps. No all-nighters.</p>
+        <div className="mt-10 grid gap-6 md:grid-cols-3">
           {SCENES.map((scene) => (
-            <article key={scene.step} className="sticker-lg overflow-hidden">
-              <div className={`${scene.block} relative flex justify-center border-b-[3px] border-ink pb-2 pt-6`}>
-                <span className="absolute left-4 top-4 flex h-10 w-10 items-center justify-center rounded-full border-[2.5px] border-ink bg-white font-display text-xl font-extrabold text-ink">
-                  {scene.step}
-                </span>
-                <Snappy pose={scene.pose} size={150} />
+            <article key={scene.step} className="sticker p-6">
+              <div className="flex items-center gap-3">
+                <Snappy pose={scene.pose} size={96} />
+                <span className="text-sm font-semibold text-muted">Step {scene.step}</span>
               </div>
-              <div className="p-5">
-                <h3 className="font-display text-2xl font-extrabold">{scene.title}</h3>
-                <p className="mt-2 font-semibold text-ink-soft">{scene.text}</p>
-              </div>
+              <h3 className="mt-5 font-display text-xl font-semibold">{scene.title}</h3>
+              <p className="mt-2 leading-relaxed text-ink-soft">{scene.text}</p>
             </article>
           ))}
         </div>
       </section>
 
-      <section className="border-y-[2.5px] border-ink bg-white">
-        <div className="mx-auto grid max-w-6xl gap-6 px-4 py-14 sm:px-6 md:grid-cols-3">
+      <section className="border-y border-line bg-paper">
+        <div className="mx-auto grid max-w-6xl gap-8 px-4 py-16 sm:px-6 md:grid-cols-3">
           {FEATURES.map((f) => (
-            <div key={f.title} className={`sticker flex items-center gap-4 p-4 ${f.tint}`}>
-              <Snappy pose={f.pose} size={92} bob={false} className="shrink-0" />
+            <div key={f.title} className="flex gap-4">
+              <Snappy pose={f.pose} size={88} />
               <div>
-                <h3 className="font-display text-xl font-extrabold">{f.title}</h3>
-                <p className="mt-1 text-sm font-semibold text-ink-soft">{f.text}</p>
+                <h3 className="font-semibold">{f.title}</h3>
+                <p className="mt-1 text-sm leading-relaxed text-ink-soft">{f.text}</p>
               </div>
             </div>
           ))}
         </div>
       </section>
 
-      <section className="block-plum border-b-[2.5px] border-ink">
-        <div className="mx-auto flex max-w-6xl flex-col items-center gap-6 px-4 py-14 text-center sm:px-6 md:flex-row md:text-left">
-          <div className="flex -space-x-6">
-            <Snappy pose="papers" size={110} />
-            <Snappy pose="pencil" size={110} className="[animation-delay:0.4s]" />
-            <Snappy pose="celebrate" size={110} className="[animation-delay:0.8s]" />
-          </div>
+      <section className="mx-auto max-w-6xl px-4 py-20 sm:px-6">
+        <div className="flex flex-col items-start gap-6 rounded-3xl bg-ink px-8 py-12 text-paper md:flex-row md:items-center">
           <div className="flex-1">
-            <h2 className="font-display text-4xl font-extrabold">Teaching a subject?</h2>
-            <p className="mt-2 text-lg font-semibold text-white/90">
+            <h2 className="font-display text-3xl font-semibold tracking-tight">Teaching a subject?</h2>
+            <p className="mt-2 max-w-xl text-paper/70">
               Upload your notes and past papers once. Review the questions. Every student in your class gets a plan.
             </p>
           </div>
-          <Link href="/auth/faculty" className="btn btn-sun btn-lg">Faculty login</Link>
+          <Link href="/auth/faculty" className="btn btn-lg bg-paper text-ink hover:bg-paper/90">Faculty login</Link>
         </div>
       </section>
 
-      <footer className="mx-auto max-w-6xl px-4 py-8 text-sm font-semibold text-ink-soft sm:px-6">
-        Daily 10 · built on the same stack and look as EventSnap.
-      </footer>
+      <footer className="mx-auto max-w-6xl px-4 pb-10 text-sm text-muted sm:px-6">Daily 10 · ten minutes a day, built from your college&apos;s notes.</footer>
     </div>
   );
 }

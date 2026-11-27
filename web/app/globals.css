@@ -1,35 +1,88 @@
 @import "tailwindcss";
 
 /*
- * Daily 10 uses the same look as EventSnap (the AI Event Photo Discovery Platform):
- * flat, bold colour blocks with a white round-headed mascot, and "sticker" cards and
- * buttons (white, thick ink outline, solid offset shadow). Mobile-first for students.
+ * Daily 10 design system: calm and focused, so studying feels light rather than loud.
+ * Neutral surfaces, hairline borders, soft shadows and one indigo accent. Colour carries
+ * meaning only: green = right, red = wrong or needs attention, amber = waiting/warning,
+ * sky = information, violet = the assistant.
+ *
+ * Class names (.sticker, .btn, .chip…) are kept from the first design so every page
+ * picks up this look from here.
  */
 :root {
-  --paper: #fff8ec;
-  --ink: #1f1a17;
-  --ink-soft: #5b524c;
-  --line: #1f1a17;
-  --sun: #ffc93c;
-  --sun-soft: #fff1c7;
-  --tomato: #f2542d;
-  --tomato-soft: #ffe1d8;
-  --sky: #3fa7d6;
-  --sky-soft: #dff1fa;
-  --mint: #3fbf87;
-  --mint-soft: #ddf6ea;
-  --plum: #8f5bd8;
-  --plum-soft: #ede3fb;
+  --paper: #f6f7f9;
+  --surface: #ffffff;
+  --ink: #111827;
+  --ink-soft: #5b6472;
+  --muted: #8a93a1;
+  --line: #e4e7ec;
+  --line-strong: #cfd4dc;
+  --brand: #4f46e5;
+  --brand-strong: #4338ca;
+  --brand-soft: #eef0ff;
+  --sun: #f59e0b;
+  --sun-soft: #fff8e6;
+  --tomato: #e5484d;
+  --tomato-soft: #fff0f0;
+  --sky: #0b84d6;
+  --sky-soft: #eef7fd;
+  --mint: #12a26a;
+  --mint-soft: #eaf8f1;
+  --plum: #7c4ddb;
+  --plum-soft: #f4effd;
   --white: #ffffff;
-  --danger: #c7321b;
-  --shadow: 4px 4px 0 var(--line);
-  --shadow-lg: 6px 6px 0 var(--line);
+  --danger: #d93036;
+  --shadow-sm: 0 1px 2px rgb(16 24 40 / 0.05);
+  --shadow: 0 1px 2px rgb(16 24 40 / 0.04), 0 2px 8px rgb(16 24 40 / 0.05);
+  --shadow-lg: 0 2px 4px rgb(16 24 40 / 0.04), 0 12px 32px rgb(16 24 40 / 0.08);
+  --radius: 14px;
+  --dock-width: 420px;
+  --hover: #f9fafb;
+  color-scheme: light;
+}
+
+/* Dark theme: chosen in settings (or the moon button), or following the phone's own setting.
+   Surfaces step up in lightness instead of using shadows; accents are lifted for contrast. */
+html[data-theme="dark"] {
+  --paper: #0e1014;
+  --surface: #171a20;
+  --ink: #e7e9ee;
+  --ink-soft: #a7afbc;
+  --muted: #7d8695;
+  --line: #262b33;
+  --line-strong: #363c47;
+  --brand: #7b74ff;
+  --brand-strong: #b4b0ff;
+  --brand-soft: #22214a;
+  --sun: #f5b83d;
+  --sun-soft: #2a2213;
+  --tomato: #f2666b;
+  --tomato-soft: #331b1d;
+  --sky: #4fb3f0;
+  --sky-soft: #132636;
+  --mint: #34c88a;
+  --mint-soft: #11281e;
+  --plum: #b195f5;
+  --plum-soft: #251d39;
+  --danger: #e5484d;
+  --hover: #1d2129;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 2px 8px rgb(0 0 0 / 0.25);
+  --shadow-lg: 0 2px 4px rgb(0 0 0 / 0.4), 0 12px 32px rgb(0 0 0 / 0.35);
+  color-scheme: dark;
 }
 
 @theme inline {
   --color-paper: var(--paper);
+  --color-surface: var(--surface);
   --color-ink: var(--ink);
   --color-ink-soft: var(--ink-soft);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-brand: var(--brand);
+  --color-brand-strong: var(--brand-strong);
+  --color-brand-soft: var(--brand-soft);
   --color-sun: var(--sun);
   --color-sun-soft: var(--sun-soft);
   --color-tomato: var(--tomato);
@@ -40,8 +93,15 @@
   --color-mint-soft: var(--mint-soft);
   --color-plum: var(--plum);
   --color-plum-soft: var(--plum-soft);
-  --font-display: var(--font-baloo), "Trebuchet MS", system-ui, sans-serif;
-  --font-sans: var(--font-nunito), system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* Quieter type scale: the pages were written for a chunky display face. */
+@theme {
+  --font-weight-semibold: 500;
+  --font-weight-bold: 600;
+  --font-weight-extrabold: 650;
 }
 
 html {
@@ -53,38 +113,39 @@ body {
   color: var(--ink);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 h1, h2, h3, .font-display {
   font-family: var(--font-display);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.022em;
 }
 
 ::selection {
-  background: var(--sun);
+  background: var(--brand-soft);
   color: var(--ink);
 }
 
-/* Component classes live in the components layer so Tailwind utilities
-   (for example `absolute` or `px-3`) can still override them. */
+/* Component classes live in the components layer so Tailwind utilities can override them. */
 @layer components {
-  /* ---------- Stickers (cards) ---------- */
+  /* ---------- Cards ---------- */
   .sticker {
-    background: var(--white);
-    border: 2.5px solid var(--line);
-    border-radius: 1.25rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
     box-shadow: var(--shadow);
   }
   .sticker-lg {
-    background: var(--white);
-    border: 3px solid var(--line);
-    border-radius: 1.75rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 18px;
     box-shadow: var(--shadow-lg);
   }
   .sticker-flat {
-    background: var(--white);
-    border: 2px solid var(--line);
-    border-radius: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 12px;
   }
 
   /* ---------- Buttons ---------- */
@@ -93,209 +154,177 @@ h1, h2, h3, .font-display {
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
-    border: 2.5px solid var(--line);
-    border-radius: 999px;
-    padding: 0.6rem 1.25rem;
-    font-family: var(--font-display);
-    font-weight: 700;
-    font-size: 1rem;
-    line-height: 1.2;
-    box-shadow: 3px 3px 0 var(--line);
-    transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.15s ease;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 0.6rem 1.1rem;
+    font-family: var(--font-sans);
+    font-weight: 600;
+    font-size: 0.95rem;
+    line-height: 1.25;
+    letter-spacing: -0.005em;
+    box-shadow: var(--shadow-sm);
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.06s ease;
     cursor: pointer;
     text-decoration: none;
     white-space: nowrap;
   }
-  .btn:hover:not(:disabled) {
-    transform: translate(-1px, -1px);
-    box-shadow: 4px 4px 0 var(--line);
-  }
-  .btn:active:not(:disabled) {
-    transform: translate(2px, 2px);
-    box-shadow: 1px 1px 0 var(--line);
-  }
-  .btn:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn:focus-visible,
   .input:focus-visible,
-  .tab:focus-visible {
-    outline: 3px solid var(--sky);
+  .tab:focus-visible,
+  .option:focus-visible {
+    outline: 2px solid var(--brand);
     outline-offset: 2px;
   }
-  .btn-primary { background: var(--tomato); color: var(--white); }
-  .btn-sun { background: var(--sun); color: var(--ink); }
+  .btn-primary { background: var(--brand); color: var(--white); }
+  .btn-primary:hover:not(:disabled) { background: var(--brand-strong); }
+  .btn-sun { background: var(--sun-soft); color: color-mix(in srgb, var(--sun) 55%, var(--ink)); border-color: color-mix(in srgb, var(--sun) 35%, transparent); }
+  .btn-sun:hover:not(:disabled) { background: color-mix(in srgb, var(--sun) 22%, var(--surface)); }
   .btn-sky { background: var(--sky); color: var(--white); }
   .btn-mint { background: var(--mint); color: var(--white); }
-  .btn-white { background: var(--white); color: var(--ink); }
+  .btn-mint:hover:not(:disabled) { background: color-mix(in srgb, var(--mint) 85%, black); }
+  .btn-white { background: var(--surface); color: var(--ink); border-color: var(--line-strong); }
+  .btn-white:hover:not(:disabled) { background: var(--hover); border-color: color-mix(in srgb, var(--line-strong) 70%, var(--ink-soft)); }
   .btn-danger { background: var(--danger); color: var(--white); }
-  .btn-lg { padding: 0.85rem 1.75rem; font-size: 1.15rem; }
-  .btn-sm { padding: 0.35rem 0.85rem; font-size: 0.875rem; box-shadow: 2px 2px 0 var(--line); }
+  .btn-lg { padding: 0.8rem 1.4rem; font-size: 1rem; border-radius: 12px; }
+  .btn-sm { padding: 0.4rem 0.75rem; font-size: 0.85rem; border-radius: 8px; }
   .btn-block { width: 100%; }
 
   /* ---------- Forms ---------- */
   .label {
     display: block;
     margin-bottom: 0.35rem;
-    font-weight: 800;
-    font-size: 0.9rem;
+    font-weight: 600;
+    font-size: 0.875rem;
     color: var(--ink);
   }
   .input {
     width: 100%;
-    background: var(--white);
+    background: var(--surface);
     color: var(--ink);
-    border: 2.5px solid var(--line);
-    border-radius: 0.9rem;
-    padding: 0.65rem 0.9rem;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    padding: 0.6rem 0.8rem;
     font-size: 1rem;
-    transition: box-shadow 0.12s ease;
+    box-shadow: var(--shadow-sm);
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
   }
-  .input::placeholder { color: #9b918a; }
-  .input:focus { box-shadow: 3px 3px 0 var(--sky); outline: none; }
+  .input::placeholder { color: var(--muted); }
+  .input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 18%, transparent); outline: none; }
   .hint { margin-top: 0.3rem; font-size: 0.8rem; color: var(--ink-soft); }
 
   /* ---------- Messages ---------- */
   .alert {
-    border: 2.5px solid var(--line);
-    border-radius: 1rem;
-    padding: 0.75rem 1rem;
-    font-weight: 600;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 0.7rem 0.9rem;
+    font-weight: 500;
     font-size: 0.925rem;
+    line-height: 1.45;
   }
-  .alert-error { background: var(--tomato-soft); color: #7a1e0b; }
-  .alert-ok { background: var(--mint-soft); color: #11583a; }
-  .alert-warn { background: var(--sun-soft); color: #6b4a00; }
-  .alert-info { background: var(--sky-soft); color: #0f4d6b; }
+  .alert-error { background: var(--tomato-soft); border-color: color-mix(in srgb, var(--tomato) 28%, transparent); color: color-mix(in srgb, var(--tomato) 60%, var(--ink)); }
+  .alert-ok { background: var(--mint-soft); border-color: color-mix(in srgb, var(--mint) 28%, transparent); color: color-mix(in srgb, var(--mint) 55%, var(--ink)); }
+  .alert-warn { background: var(--sun-soft); border-color: color-mix(in srgb, var(--sun) 35%, transparent); color: color-mix(in srgb, var(--sun) 50%, var(--ink)); }
+  .alert-info { background: var(--sky-soft); border-color: color-mix(in srgb, var(--sky) 25%, transparent); color: color-mix(in srgb, var(--sky) 55%, var(--ink)); }
 
-  /* ---------- Tabs, pills, chips ---------- */
+  /* ---------- Tabs, chips ---------- */
   .tab {
-    border: 2.5px solid var(--line);
+    border: 1px solid var(--line-strong);
     border-radius: 999px;
-    padding: 0.4rem 1rem;
-    font-family: var(--font-display);
-    font-weight: 700;
-    background: var(--white);
-    color: var(--ink);
+    padding: 0.35rem 0.9rem;
+    font-weight: 600;
+    font-size: 0.875rem;
+    background: var(--surface);
+    color: var(--ink-soft);
   }
-  .tab[aria-selected="true"] {
-    background: var(--ink);
-    color: var(--white);
-  }
+  .tab[aria-selected="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
   .chip {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    border: 2px solid var(--line);
+    gap: 0.3rem;
+    border: 1px solid var(--line);
     border-radius: 999px;
-    padding: 0.2rem 0.7rem;
-    font-size: 0.8rem;
-    font-weight: 800;
-    background: var(--white);
+    padding: 0.15rem 0.6rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--ink-soft);
+    background: var(--surface);
   }
+  .chip.bg-ink { border-color: var(--ink); }
 
-  /* ---------- Colour blocks (ad-style backgrounds) ---------- */
-  .block-sun { background: var(--sun); }
-  .block-tomato { background: var(--tomato); color: var(--white); }
-  .block-sky { background: var(--sky); color: var(--white); }
-  .block-mint { background: var(--mint); color: var(--white); }
-  .block-plum { background: var(--plum); color: var(--white); }
+  /* ---------- Tinted surfaces (headers of cards, highlight panels) ---------- */
+  .block-sun { background: var(--sun-soft); color: var(--ink); }
+  .block-tomato { background: var(--tomato-soft); color: var(--ink); }
+  .block-sky { background: var(--sky-soft); color: var(--ink); }
+  .block-mint { background: var(--mint-soft); color: var(--ink); }
+  .block-plum { background: var(--plum-soft); color: var(--ink); }
 
-  /* Speech bubble used by mascots */
+  /* Callout text (was a mascot speech bubble) */
   .bubble {
-    position: relative;
-    background: var(--white);
+    background: var(--surface);
     color: var(--ink);
-    border: 2.5px solid var(--line);
-    border-radius: 1.25rem;
-    padding: 0.6rem 0.95rem;
-    font-family: var(--font-display);
-    font-weight: 700;
-    box-shadow: 3px 3px 0 var(--line);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 0.6rem 0.9rem;
+    font-weight: 500;
+    box-shadow: var(--shadow-sm);
   }
-  .bubble::after {
-    content: "";
-    position: absolute;
-    left: 1.5rem;
-    bottom: -11px;
-    width: 18px;
-    height: 18px;
-    background: var(--white);
-    border-right: 2.5px solid var(--line);
-    border-bottom: 2.5px solid var(--line);
-    transform: rotate(45deg);
-  }
-}
 
-/* ---------- Mascot animation ---------- */
-@keyframes snappy-bob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-6px); }
-}
-@keyframes snappy-wave {
-  0%, 100% { transform: rotate(0deg); }
-  50% { transform: rotate(-28deg); }
-}
-@keyframes snappy-blink {
-  0%, 92%, 100% { transform: scaleY(1); }
-  95% { transform: scaleY(0.1); }
-}
-@keyframes snappy-flash {
-  0%, 85%, 100% { opacity: 1; }
-  90% { opacity: 0.35; }
-}
-@keyframes snappy-pop {
-  from { transform: scale(0.6); opacity: 0; }
-  to { transform: scale(1); opacity: 1; }
-}
-.snappy-bob { animation: snappy-bob 3.2s ease-in-out infinite; }
-.snappy-wave-arm { transform-box: fill-box; transform-origin: 0% 100%; animation: snappy-wave 1.4s ease-in-out infinite; }
-.snappy-eye { transform-box: fill-box; transform-origin: center; animation: snappy-blink 4.5s infinite; }
-.snappy-tuft { animation: snappy-flash 3s infinite; }
-.pop-in { animation: snappy-pop 0.35s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
-
-@media (prefers-reduced-motion: reduce) {
-  .snappy-bob, .snappy-wave-arm, .snappy-eye, .snappy-tuft, .pop-in { animation: none; }
-}
-
-/* ---------- Daily 10 additions ---------- */
-html, body { -webkit-tap-highlight-color: transparent; }
-.safe-top { padding-top: max(0px, env(safe-area-inset-top)); }
-.safe-bottom { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
-
-@layer components {
-  /* Answer option: a big tappable sticker */
+  /* ---------- Answer options ---------- */
   .option {
     display: flex;
     width: 100%;
     align-items: center;
     gap: 0.75rem;
     text-align: left;
-    background: var(--white);
-    border: 2.5px solid var(--line);
-    border-radius: 1rem;
-    padding: 0.7rem 0.85rem;
-    font-weight: 700;
-    box-shadow: 3px 3px 0 var(--line);
-    transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.15s ease;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    padding: 0.75rem 0.85rem;
+    font-weight: 500;
+    line-height: 1.4;
+    transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
   }
-  .option:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--line); }
-  .option:focus-visible { outline: 3px solid var(--sky); outline-offset: 2px; }
-  .option-right { background: var(--mint-soft); }
-  .option-wrong { background: var(--tomato-soft); }
+  .option:hover:not(:disabled) { border-color: var(--brand); background: color-mix(in srgb, var(--brand-soft) 35%, var(--surface)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 10%, transparent); }
+  .option:disabled { cursor: default; }
+  .option-right { background: var(--mint-soft); border-color: color-mix(in srgb, var(--mint) 45%, transparent); }
+  .option-wrong { background: var(--tomato-soft); border-color: color-mix(in srgb, var(--tomato) 45%, transparent); }
   .option-letter {
     display: grid;
     place-items: center;
-    width: 2rem;
-    height: 2rem;
+    width: 1.85rem;
+    height: 1.85rem;
     flex-shrink: 0;
-    border: 2px solid var(--line);
-    border-radius: 999px;
-    font-family: var(--font-display);
-    font-weight: 800;
-    background: var(--sun-soft);
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--ink-soft);
+    background: var(--paper);
   }
-  .meter { height: 0.85rem; border: 2px solid var(--line); border-radius: 999px; background: var(--white); overflow: hidden; }
-  .meter > span { display: block; height: 100%; background: var(--mint); border-right: 2px solid var(--line); }
+  .option-letter.bg-mint, .option-letter.bg-tomato { border-color: transparent; }
+
+  .meter { height: 0.5rem; border-radius: 999px; background: var(--line); overflow: hidden; }
+  .meter > span { display: block; height: 100%; border-radius: 999px; background: var(--mint); }
+}
+
+/* ---------- Motion ---------- */
+@keyframes pop {
+  from { transform: translateY(4px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.pop-in { animation: pop 0.22s ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .pop-in { animation: none; }
+}
+
+html, body { -webkit-tap-highlight-color: transparent; }
+.safe-top { padding-top: max(0px, env(safe-area-inset-top)); }
+.safe-bottom { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+
+/* The doubts panel docks beside student pages on wide screens instead of covering them. */
+@media (min-width: 1024px) {
+  .student-shell { transition: padding-right 0.2s ease; }
+  html[data-dock="open"] .student-shell { padding-right: var(--dock-width); }
 }

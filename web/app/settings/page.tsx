@@ -3,11 +3,11 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api, type Profile, type Subject } from "@/lib/api";
+import ExplainStylePicker from "@/components/ExplainStylePicker";
+import ThemePicker from "@/components/ThemePicker";
 import { clearStudent, useStudent } from "@/lib/session";
 import { Loading, StudentFrame } from "@/components/BottomNav";
 import PasswordInput from "@/components/PasswordInput";
-
-const BOT = (process.env.NEXT_PUBLIC_TELEGRAM_BOT ?? "").replace(/^@/, "");
 
 function inDays(n: number) {
   const d = new Date();
@@ -26,7 +26,6 @@ function SettingsInner() {
   const [time, setTime] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
-  const [linking, setLinking] = useState(false);
   const [pw, setPw] = useState({ open: false, current: "", next: "", busy: false });
 
   const load = useCallback(async () => {
@@ -50,9 +49,19 @@ function SettingsInner() {
   async function addSubject() {
     if (!pick) return;
     try {
-      await api.enroll(pick, exam);
+      await api.enroll(pick, subjects.find((x) => x.code === pick)?.exam_date ? undefined : exam);
       setSaved("Subject added. Your plan starts today.");
       await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function saveStyle(style: "simple" | "direct") {
+    try {
+      await api.updateProfile({ explain_style: style });
+      setProfile((p) => (p ? { ...p, explain_style: style } : p));
+      setSaved(style === "simple" ? "New topics will start with the simple explanation." : "New topics will start with the full notes.");
     } catch (e) {
       setError((e as Error).message);
     }
@@ -67,21 +76,13 @@ function SettingsInner() {
     }
   }
 
-  async function linkTelegram() {
-    // Open the tab first (in the click), then point it at the bot: phones block pop-ups opened later.
-    const tab = window.open("", "_blank");
-    setLinking(true);
+  async function setReminders(on: boolean) {
     try {
-      const link = await api.telegramLink();
-      const url = link.url ?? `https://t.me/${BOT}?start=${link.code}`;
-      if (tab) tab.location.href = url;
-      else window.location.href = url;
-      setSaved("In Telegram, tap Start. Then come back here.");
+      await api.updateProfile({ email_reminders: on });
+      setProfile((p) => (p ? { ...p, email_reminders: on } : p));
+      setSaved(on ? "Reminder emails are on." : "Reminder emails are off.");
     } catch (e) {
-      tab?.close();
       setError((e as Error).message);
-    } finally {
-      setLinking(false);
     }
   }
 
@@ -126,7 +127,10 @@ function SettingsInner() {
         {profile.subjects.map((s) => (
           <div key={s.code} className="sticker-flat flex items-baseline justify-between gap-3 bg-sky-soft px-3 py-2 font-bold">
             <span>{s.name}</span>
-            <span className="shrink-0 text-xs text-ink-soft">exam {new Date(s.exam_date + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short" })}</span>
+            <span className="shrink-0 text-xs text-ink-soft">
+              exam {new Date(s.exam_date + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short" })}
+              {s.exam_set_by_faculty ? " · set by your faculty" : ""}
+            </span>
           </div>
         ))}
         {available.length > 0 ? (
@@ -137,13 +141,33 @@ function SettingsInner() {
                 <option key={s.code} value={s.code}>{s.code} · {s.name}</option>
               ))}
             </select>
-            <label htmlFor="exam" className="label">Exam date</label>
-            <input id="exam" type="date" min={inDays(1)} value={exam} onChange={(e) => setExam(e.target.value)} className="input" />
+            {subjects.find((x) => x.code === pick)?.exam_date ? (
+              <p className="font-semibold text-ink-soft">
+                Exam on {new Date(subjects.find((x) => x.code === pick)!.exam_date + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "long" })} (set by your faculty).
+              </p>
+            ) : (
+              <>
+                <label htmlFor="exam" className="label">Exam date</label>
+                <input id="exam" type="date" min={inDays(1)} value={exam} onChange={(e) => setExam(e.target.value)} className="input" />
+              </>
+            )}
             <button onClick={addSubject} disabled={!pick} className="btn btn-primary btn-block">Add subject</button>
           </div>
         ) : (
           <p className="font-semibold text-ink-soft">{subjects.length ? "You've added every available subject." : "No subjects yet: your faculty adds them."}</p>
         )}
+      </section>
+
+      <section className="sticker flex flex-col gap-3 p-5">
+        <h2 className="font-display text-2xl font-extrabold">How new topics start</h2>
+        <ExplainStylePicker value={profile.explain_style} onChange={saveStyle} />
+        <p className="hint">You can switch between the two on every card. After a few days, Daily 10 also adjusts to how your answers go.</p>
+      </section>
+
+      <section className="sticker flex flex-col gap-3 p-5">
+        <h2 className="font-display text-2xl font-extrabold">Appearance</h2>
+        <ThemePicker />
+        <p className="hint">Dark mode is easier on the eyes for late-night revision.</p>
       </section>
 
       <section className="sticker flex flex-col gap-3 bg-sun-soft p-5">
@@ -152,18 +176,12 @@ function SettingsInner() {
           <input type="time" aria-label="Reminder time" value={time} onChange={(e) => setTime(e.target.value)} className="input flex-1" />
           <button onClick={saveTime} disabled={time === profile.notify_time} className="btn btn-white">Save</button>
         </div>
-        <p className="font-semibold text-ink-soft">
-          {profile.telegram_linked
-            ? "✅ Telegram reminders are on."
-            : BOT
-              ? "Get your daily reminder as a Telegram message."
-              : "Telegram reminders will appear here once your college sets up the bot."}
-        </p>
-        {!profile.telegram_linked && BOT && (
-          <button onClick={linkTelegram} disabled={linking} className="btn btn-white btn-block">
-            {linking ? "Opening Telegram…" : "Turn on Telegram reminders"}
-          </button>
-        )}
+        <label className="flex cursor-pointer items-center gap-2.5 font-semibold">
+          <input type="checkbox" className="h-4 w-4 accent-[var(--brand)]" checked={profile.email_reminders}
+            onChange={(e) => setReminders(e.target.checked)} />
+          Email me a reminder{profile.email ? ` at ${profile.email}` : ""}
+        </label>
+        <p className="hint">One short email a day at this time, with what today covers. Never on days you&apos;ve already studied.</p>
       </section>
 
       <section className="sticker flex flex-col gap-3 p-5">
@@ -202,7 +220,7 @@ function SettingsInner() {
 export default function Settings() {
   return (
     <StudentFrame>
-      <h1 className="font-display text-4xl font-extrabold">Me</h1>
+      <h1 className="font-display text-3xl font-semibold tracking-tight">Me</h1>
       <Suspense fallback={<Loading label="Loading…" />}>
         <SettingsInner />
       </Suspense>

@@ -21,7 +21,7 @@ export default function SimpleExplanation({ layer, compact = false }: { layer: S
           <p className="font-display text-lg font-extrabold">Words to know</p>
           <dl className="mt-1 space-y-1.5">
             {layer.glossary.map((g) => (
-              <div key={g.term} className="sticker-flat bg-white px-3 py-1.5">
+              <div key={g.term} className="sticker-flat bg-surface px-3 py-1.5">
                 <dt className="inline font-extrabold">{g.term}</dt>
                 <dd className="inline font-semibold text-ink-soft">: {g.meaning}</dd>
               </div>

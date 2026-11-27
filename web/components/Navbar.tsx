@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { clearFaculty, clearStudent, getFaculty, isStudent } from "@/lib/session";
 import { SnappyHead } from "./Snappy";
+import { ThemeButton } from "./ThemePicker";
 
 export default function Navbar() {
   const pathname = usePathname();
@@ -27,23 +28,22 @@ export default function Navbar() {
   }
 
   return (
-    <nav className="safe-top sticky top-0 z-40 border-b-[2.5px] border-ink bg-white">
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-        <Link href={role === "faculty" ? "/faculty" : role === "student" ? "/today" : "/"} className="flex items-center gap-2" aria-label="Daily 10 home">
-          <SnappyHead size={34} />
-          <span className="font-display text-2xl font-extrabold leading-none">
-            Daily<span className="text-tomato">10</span>
-          </span>
+    <nav className="safe-top sticky top-0 z-40 border-b border-line bg-surface/90 backdrop-blur">
+      <div className="flex h-14 items-center justify-between gap-3 px-4 sm:px-6">
+        <Link href={role === "faculty" ? "/faculty" : role === "student" ? "/home" : "/"} className="flex items-center gap-2" aria-label="Daily 10 home">
+          <SnappyHead size={30} />
+          <span className="font-display text-lg font-semibold leading-none">Daily 10</span>
         </Link>
         <div className="flex items-center gap-2 sm:gap-3">
+          <ThemeButton />
           {role === "faculty" && (
             <Link href="/faculty" className="btn btn-white btn-sm hidden sm:inline-flex">My subjects</Link>
           )}
           {role ? (
-            <button onClick={signOut} className="btn btn-sun btn-sm">Log out</button>
+            <button onClick={signOut} className="btn btn-white btn-sm">Log out</button>
           ) : (
             <>
-              <Link href="/auth/student" className="btn btn-primary btn-sm">Student</Link>
+              <Link href="/auth/student" className="btn btn-primary btn-sm">Student login</Link>
               <Link href="/auth/faculty" className="btn btn-white btn-sm">Faculty</Link>
             </>
           )}

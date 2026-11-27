@@ -3,22 +3,17 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
-// Navigation for host pages: a pill column on desktop, a scrolling pill row on phones.
+// Faculty navigation: a quiet column on desktop, a scrolling row on phones.
 interface SidebarLink {
   href: string;
   label: string;
 }
 
-interface SidebarProps {
-  links: SidebarLink[];
-}
-
-export default function Sidebar({ links }: SidebarProps) {
+export default function Sidebar({ links }: { links: SidebarLink[] }) {
   const pathname = usePathname();
-
   return (
-    <aside className="shrink-0 border-b-[2.5px] border-ink bg-sun-soft md:min-h-[calc(100dvh-64px)] md:w-60 md:border-b-0 md:border-r-[2.5px]">
-      <ul className="flex gap-2 overflow-x-auto p-3 md:flex-col md:p-4">
+    <aside className="shrink-0 border-b border-line bg-surface md:min-h-[calc(100dvh-56px)] md:w-60 md:border-b-0 md:border-r">
+      <ul className="flex gap-1 overflow-x-auto p-2 md:sticky md:top-14 md:flex-col md:p-3">
         {links.map((link) => {
           const active = pathname === link.href;
           return (
@@ -26,7 +21,7 @@ export default function Sidebar({ links }: SidebarProps) {
               <Link
                 href={link.href}
                 aria-current={active ? 'page' : undefined}
-                className={`btn btn-sm md:w-full md:justify-start ${active ? 'btn-primary' : 'btn-white'}`}
+                className={`block whitespace-nowrap rounded-lg px-3 py-2 text-sm font-semibold ${active ? 'bg-brand-soft text-brand-strong' : 'text-ink-soft hover:bg-paper hover:text-ink'}`}
               >
                 {link.label}
               </Link>

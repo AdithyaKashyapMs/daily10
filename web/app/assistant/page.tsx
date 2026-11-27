@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { useStudent } from "@/lib/session";
-import { BottomNav, Loading } from "@/components/BottomNav";
+import { BottomNav, Loading, StudentSideNav } from "@/components/BottomNav";
 import Chat from "@/components/chat/Chat";
 
 export default function StudyBuddy() {
@@ -15,11 +15,14 @@ export default function StudyBuddy() {
   }, [ready]);
 
   return (
-    <div className="flex h-[calc(100dvh-62px)] flex-col">
-      <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col px-4 pt-4">
-        {ready && name ? <Chat role="student" name={name} compact /> : <Loading label="Waking up Study Buddy…" />}
+    <div className="flex h-[calc(100dvh-56px)]">
+      <StudentSideNav />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col px-4 pt-4 md:pt-8">
+          {ready && name ? <Chat role="student" name={name} compact /> : <Loading label="Loading your chats…" />}
+        </div>
+        <BottomNav />
       </div>
-      <BottomNav />
     </div>
   );
 }

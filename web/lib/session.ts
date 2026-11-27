@@ -39,7 +39,7 @@ export const markStudent = () => {
 };
 export const clearStudent = () => write(STUDENT, null);
 
-export type FacultyProfile = { name: string; email: string; department: string };
+export type FacultyProfile = { id?: number; name: string; email: string; department: string };
 export function getFaculty(): FacultyProfile | null {
   const raw = read(FACULTY);
   try {
@@ -72,15 +72,22 @@ export function useFaculty(): FacultyProfile | null {
   useEffect(() => {
     dropLegacyTokens();
     const cached = getFaculty();
-    if (cached) return setState(cached);
+    if (cached) setState(cached);
+    // Refresh in the background too, so a changed name or a signed-out session shows up.
     fetch("/api/study/faculty/me", { credentials: "same-origin", cache: "no-store" })
       .then(async (r) => {
-        if (!r.ok) throw new Error();
+        if (r.status === 401) throw new Error("signed out");
+        if (!r.ok) return;
         const p = (await r.json()) as FacultyProfile;
         setFaculty(p);
         setState(p);
       })
-      .catch(() => router.replace("/auth/faculty"));
+      .catch((e: Error) => {
+        // Offline with a cached profile: carry on. Signed out (or never signed in): go to login.
+        if (e.message !== "signed out" && cached) return;
+        clearFaculty();
+        router.replace("/auth/faculty");
+      });
   }, [router]);
   return f;
 }

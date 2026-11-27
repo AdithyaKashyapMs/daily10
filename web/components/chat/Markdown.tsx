@@ -22,7 +22,7 @@ function Inline({ text, onCite, known }: { text: string; onCite: (id: string) =>
           type="button"
           onClick={() => onCite(id)}
           title={ok ? "Show the source" : "Not found in what the assistant retrieved"}
-          className={`mx-0.5 inline-flex translate-y-[-1px] items-center rounded-full border-2 border-ink px-1.5 text-[0.7rem] font-extrabold leading-4 ${ok ? "bg-sky-soft" : "bg-tomato-soft line-through"}`}
+          className={`mx-0.5 inline-flex translate-y-[-1px] items-center rounded-full border border-line px-1.5 text-[0.7rem] font-extrabold leading-4 ${ok ? "bg-sky-soft" : "bg-tomato-soft line-through"}`}
         >
           {id}
         </button>,
@@ -130,11 +130,11 @@ export default function Markdown({ text, citations = [], unverified = [] }: { te
             <button type="button" onClick={() => setOpen(null)} className="font-bold text-ink-soft" aria-label="Close source">✕</button>
           </div>
           {source ? <p className="max-h-56 overflow-y-auto whitespace-pre-line">{source.text}</p>
-            : <p className="font-semibold text-[#7a1e0b]">The assistant didn&apos;t retrieve this passage, so this citation can&apos;t be trusted.</p>}
+            : <p className="font-semibold text-tomato">The assistant didn&apos;t retrieve this passage, so this citation can&apos;t be trusted.</p>}
         </div>
       )}
       {unverified.length > 0 && (
-        <p className="text-xs font-bold text-[#7a1e0b]">⚠ {unverified.join(", ")} {unverified.length === 1 ? "wasn't" : "weren't"} found in the retrieved notes.</p>
+        <p className="text-xs font-bold text-tomato">⚠ {unverified.join(", ")} {unverified.length === 1 ? "wasn't" : "weren't"} found in the retrieved notes.</p>
       )}
     </div>
   );

@@ -24,7 +24,7 @@ function ResetPassword() {
     try {
       const res = await api.resetPassword(token, password);
       markStudent();
-      router.replace(res.needs_profile ? "/auth/student?step=profile" : "/today");
+      router.replace(res.needs_profile ? "/auth/student?step=profile" : "/home");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong. Try again.");
     } finally {
@@ -51,7 +51,7 @@ function ResetPassword() {
         </form>
       )}
       <p className="mt-5 text-center font-semibold text-ink-soft">
-        <Link href="/auth/student" className="font-extrabold text-tomato underline decoration-2 underline-offset-2">Back to log in</Link>
+        <Link href="/auth/student" className="font-extrabold text-brand underline decoration-2 underline-offset-2">Back to log in</Link>
       </p>
     </AuthShell>
   );

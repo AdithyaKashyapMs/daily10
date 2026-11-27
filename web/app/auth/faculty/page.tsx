@@ -80,7 +80,7 @@ export default function FacultyLogin() {
       </form>
       <p className="mt-5 text-center font-semibold text-ink-soft">
         Student?{" "}
-        <Link href="/auth/student" className="font-extrabold text-tomato underline decoration-2 underline-offset-2">Student login</Link>
+        <Link href="/auth/student" className="font-extrabold text-brand underline decoration-2 underline-offset-2">Student login</Link>
       </p>
     </AuthShell>
   );

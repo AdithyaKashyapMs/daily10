@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { markStudent } from "@/lib/session";
 import AuthShell from "@/components/AuthShell";
 import PasswordInput from "@/components/PasswordInput";
+import ExplainStylePicker from "@/components/ExplainStylePicker";
 
 // Students log in with their college email and a password. The API sets an httpOnly session
 // cookie for this device. "Forgot password?" emails a reset link (also how accounts made before
@@ -24,6 +25,7 @@ function StudentLogin() {
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [time, setTime] = useState("19:00");
+  const [style, setStyle] = useState<"" | "simple" | "direct">("");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [loading, setLoading] = useState(false);
@@ -68,11 +70,12 @@ function StudentLogin() {
         rememberEmail();
         markStudent();
         if (res.needs_profile) switchTo("profile");
-        else router.replace("/today");
+        else router.replace("/home");
       });
     } else if (mode === "register") {
       run(async () => {
         await api.register({ name: name.trim(), email: clean, password, notify_time: time });
+        if (style) await api.updateProfile({ explain_style: style }).catch(() => {});
         rememberEmail();
         markStudent();
         router.replace("/settings?welcome=1");
@@ -84,7 +87,7 @@ function StudentLogin() {
       });
     } else {
       run(async () => {
-        await api.updateProfile({ name: name.trim(), notify_time: time });
+        await api.updateProfile({ name: name.trim(), notify_time: time, ...(style ? { explain_style: style } : {}) });
         router.replace("/settings?welcome=1");
       });
     }
@@ -119,6 +122,14 @@ function StudentLogin() {
     </div>
   );
 
+  const styleField = (
+    <div>
+      <p className="label">How do you like new topics explained?</p>
+      <ExplainStylePicker value={style} onChange={setStyle} />
+      <p className="hint">Optional. You can switch on every card.</p>
+    </div>
+  );
+
   const nameAndTime = (
     <>
       <div>
@@ -131,6 +142,7 @@ function StudentLogin() {
         <input id="s-time" type="time" value={time} onChange={(e) => setTime(e.target.value)} required className="input" />
         <p className="hint">Pick a time you&apos;re usually free: after college, after dinner…</p>
       </div>
+      {styleField}
     </>
   );
 
@@ -174,7 +186,7 @@ function StudentLogin() {
             <div className="flex items-baseline justify-between">
               <label htmlFor="s-password" className="label">Password</label>
               {mode === "login" && (
-                <button type="button" onClick={() => switchTo("forgot")} className="text-sm font-bold text-tomato underline">
+                <button type="button" onClick={() => switchTo("forgot")} className="text-sm font-bold text-brand underline">
                   Forgot password?
                 </button>
               )}
@@ -191,6 +203,7 @@ function StudentLogin() {
             <input id="s-time" type="time" value={time} onChange={(e) => setTime(e.target.value)} required className="input" />
           </div>
         )}
+        {mode === "register" && styleField}
         {mode === "profile" && nameAndTime}
 
         {!(mode === "forgot" && info) && (
@@ -206,7 +219,7 @@ function StudentLogin() {
       {mode !== "profile" && (
         <p className="mt-5 text-center font-semibold text-ink-soft">
           Faculty?{" "}
-          <Link href="/auth/faculty" className="font-extrabold text-tomato underline decoration-2 underline-offset-2">University login</Link>
+          <Link href="/auth/faculty" className="font-extrabold text-brand underline decoration-2 underline-offset-2">University login</Link>
         </p>
       )}
     </AuthShell>
