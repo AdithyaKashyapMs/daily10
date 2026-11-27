@@ -2,8 +2,9 @@
 Study Buddy tools: what a signed-in student can do through the assistant. Every tool acts as
 that student only, and searches only their enrolled subjects.
 
-Quizzes never show the model the answer: quiz_me returns the question without it, and only
-check_answer (after the student has chosen) reveals it and records the attempt for spaced repetition.
+Quizzes are written questions (semester exams are written). quiz_me returns the question
+without its marking scheme or model answer; check_answer marks what the student wrote, point by
+point (grade.py), records it for spaced repetition and only then reveals the scheme.
 """
 
 import re
@@ -15,10 +16,9 @@ from sqlalchemy import func, select
 
 from daily10 import config, db, scheduler, service
 from daily10.assistant.registry import Context, tool
-from daily10.db import Enrollment, Question, Review, Subject, Topic, TopicProgress
+from daily10.db import DailySession, Enrollment, Question, Review, Subject, Topic, TopicProgress
 
 S = {"student"}
-LETTERS = "ABCD"
 
 
 def _student(ctx: Context):
@@ -39,7 +39,7 @@ def my_overview(ctx: Context, a) -> dict:
     and reminder settings."""
     profile = service.student_profile(ctx.student_code)
     return {**service.progress(ctx.student_code), "reminder_time": profile["notify_time"],
-            "telegram_linked": profile["telegram_linked"], "today": config.local_today().isoformat()}
+            "email_reminders": profile["email_reminders"], "today": config.local_today().isoformat()}
 
 
 @tool("get_today", S, label=lambda a: "Opening today's session")
@@ -100,7 +100,7 @@ class QuizArgs(BaseModel):
     topic_id: int | None = None
     mode: Literal["due", "weak", "new", "any"] = Field(
         "any", description="due: spaced-repetition reviews due today; weak: topics they get wrong; "
-                           "new: topics learned but not practised; any: best available")
+                           "new: topics shown but not practised; any: best available")
 
 
 def _pick_question(ctx: Context, a: QuizArgs) -> tuple[Question, Topic, Subject] | None:
@@ -118,7 +118,11 @@ def _pick_question(ctx: Context, a: QuizArgs) -> tuple[Question, Topic, Subject]
             base = base.where(Topic.id == a.topic_id)
         answered_today = select(Review.question_id).where(Review.student_id == student.id, Review.last_answered_on == today)
         base = base.where(Question.id.not_in(answered_today))
-        learned = select(TopicProgress.topic_id).where(TopicProgress.student_id == student.id)
+        # Topics shown to the student (a session card) or practised: "new" quizzes the questions they haven't met.
+        shown = {(p.get("card") or {}).get("topic_id") for p in
+                 s.scalars(select(DailySession.plan).where(DailySession.student_id == student.id))}
+        learned = set(s.scalars(select(TopicProgress.topic_id).where(TopicProgress.student_id == student.id)))
+        learned = list((shown - {None}) | learned) or [-1]
         my_reviews = select(Review.question_id).where(Review.student_id == student.id)
 
         attempts = {
@@ -141,49 +145,51 @@ def _pick_question(ctx: Context, a: QuizArgs) -> tuple[Question, Topic, Subject]
 @tool("quiz_me", S, QuizArgs, ui="quiz",
       label=lambda a: "Picking a question" + (f" on topic {a.topic_id}" if a.topic_id else f" ({a.mode})" if a.mode != "any" else ""))
 def quiz_me(ctx: Context, a: QuizArgs) -> dict:
-    """Pick one approved practice question for the student. The result does NOT include the answer:
-    show the question and options, then wait for the student's choice and call check_answer.
-    Never hint at or guess the answer before they choose."""
+    """Pick one written practice question for the student. The result does NOT include the marking
+    scheme or model answer: the app shows the question with a box to write in. Wait for their
+    answer, then call check_answer. Never hint at what the answer should contain before they write."""
     row = _pick_question(ctx, a)
     if row is None:
-        return {"question": None, "note": "No approved question fits. Suggest another mode, topic or subject."}
+        return {"question": None, "note": "No question fits. Suggest another mode, topic or subject."}
     q, topic, subject = row
     return {"question": {"question_id": q.id, "subject": subject.code, "topic_id": topic.id,
-                         "topic": topic.title or topic.source, "prompt": q.prompt,
-                         "options": [f"{LETTERS[i]}. {o}" for i, o in enumerate(q.options)]},
-            "instructions": "The UI shows this question as buttons. Don't repeat the options; ask them to pick."}
+                         "topic": topic.title or topic.source, "prompt": q.prompt, "marks": q.marks,
+                         "minutes": scheduler.minutes_for_marks(q.marks)},
+            "instructions": "The UI shows this question with a box to write the answer in. Don't repeat it; "
+                            "tell them to write it in points, from memory."}
 
 
 class AnswerArgs(BaseModel):
     question_id: int
-    choice: str = Field(description="The student's choice: A, B, C or D")
-
-    @field_validator("choice")
-    @classmethod
-    def _letter(cls, v: str) -> str:
-        m = re.search(r"\b([A-Da-d1-4])\b", v.strip()) or re.match(r"([A-Da-d1-4])", v.strip())
-        if not m:
-            raise ValueError("choice must be A, B, C or D")
-        c = m.group(1).upper()
-        return LETTERS[int(c) - 1] if c.isdigit() else c
+    answer: str = Field(min_length=1, max_length=8000, description="What the student wrote, exactly as they wrote it")
 
 
-@tool("check_answer", S, AnswerArgs, ui="answer", label=lambda a: f"Checking your answer ({a.choice})")
+@tool("check_answer", S, AnswerArgs, ui="answer", label=lambda a: "Marking your answer")
 def check_answer(ctx: Context, a: AnswerArgs) -> dict:
-    """Record the student's answer to a question (it updates their spaced-repetition schedule) and
-    return whether it's right, the correct option, the explanation and the quote from the notes."""
+    """Mark the student's written answer against the question's marking scheme (it updates their
+    spaced-repetition schedule). Returns marks, which points they covered or missed, mistakes, a tip
+    and the model answer. Pass their answer exactly as written: never add to or improve it."""
+    from daily10.llm import get_grading_llm
+
     subjects = {v["id"] for v in enrolled_subjects(ctx.student_code).values()}
     with db.session() as s:
         q = s.get(Question, a.question_id)
-        if q is None or q.status != "approved" or q.topic.subject_id not in subjects:
+        if q is None or q.status != "approved" or q.kind != "written" or q.topic.subject_id not in subjects:
             raise PermissionError("That question isn't available to you.")
-        options, topic_id, topic_title = q.options, q.topic_id, q.topic.title or q.topic.source
-    result = service.submit_answer(ctx.student_code, a.question_id, LETTERS.index(a.choice))
-    return {"question_id": a.question_id, "topic_id": topic_id, "topic": topic_title, "your_choice": a.choice,
-            "correct": result["correct"], "correct_option": f"{LETTERS[result['answer_index']]}. {options[result['answer_index']]}",
-            "options": [f"{LETTERS[i]}. {o}" for i, o in enumerate(options)],
-            "explanation": result["explanation"], "evidence_from_notes": result["evidence"],
-            "next_review": result["next_review"],
+        topic_id, topic_title, prompt = q.topic_id, q.topic.title or q.topic.source, q.prompt
+    llm = ctx.llm("main") if ctx.llm_factory else get_grading_llm()
+    result = service.submit_answer(ctx.student_code, a.question_id, a.answer, llm=llm)
+    if result.get("needs_self_mark"):
+        return {"question_id": a.question_id, "marked": False,
+                "note": "Marking is unavailable right now. Show the marking scheme and let them tick what they covered.",
+                "marking_scheme": [p["point"] for p in result["rubric"]], "model_answer": result["model_answer"]}
+    return {"question_id": a.question_id, "topic_id": topic_id, "topic": topic_title, "question": prompt, "marked": True,
+            "scored": result["scored"], "marks": result["marks"], "passed": result["passed"],
+            "covered": [p["point"] for p in result["points"] if p["status"] == "full"],
+            "partly": [p["point"] for p in result["points"] if p["status"] == "partial"],
+            "missed": [p["point"] for p in result["points"] if p["status"] == "missing"],
+            "mistakes": result.get("mistakes", []), "tip": result.get("tip") or result.get("tip", ""),
+            "model_answer": result["model_answer"], "next_review": result["next_review"],
             **({"simple_explanation": result["simple"]} if result.get("simple") else {})}
 
 
@@ -223,6 +229,6 @@ class ReportArgs(BaseModel):
 @tool("report_question", S, ReportArgs, confirm=True, label=lambda a: f"Reporting question {a.question_id}",
       summary=lambda a: f"Tell your faculty question {a.question_id} looks wrong: “{a.reason}”")
 def report_question(ctx: Context, a: ReportArgs) -> dict:
-    """Report a question that looks wrong. It goes back to faculty review."""
-    service.report_question(a.question_id, reason=a.reason)
-    return {"ok": True, "question_id": a.question_id}
+    """Report a question that looks wrong. Faculty see it first in their review list."""
+    out = service.report_question(a.question_id, reason=a.reason, student_id=_student(ctx).id)
+    return {"ok": True, "question_id": a.question_id, **out}

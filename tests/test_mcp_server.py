@@ -8,7 +8,7 @@ import pytest
 from mcp import Client
 from starlette.testclient import TestClient
 
-from tests.conftest import fresh_database
+from tests.conftest import answer, fresh_database
 from langchain_core.messages import AIMessage, ToolMessage
 
 from daily10 import auth, db, mcp_server, quality, retrieval, service
@@ -136,7 +136,7 @@ def test_class_insights_hides_codes_and_finds_behind_students():
         service.set_question_status(q["id"], "approved")
     session = service.today_session(student.code, today)
     for q in session["questions"]:
-        service.submit_answer(student.code, q["id"], 1, today)  # option 1 is wrong in the fake pack
+        answer(student.code, q["id"], False, today)
 
     out = mcp_server.insights.class_insights("CS501", today)
     assert out["summary"]["students"] == 1 and out["summary"]["average_accuracy"] == 0.0
@@ -153,13 +153,14 @@ def test_set_status_and_edit_question():
     assert res["status"] == "rejected" and res["by"] == "local MCP client"
     assert call("set_question_status", {"question_id": q["id"], "status": "published"}).is_error
 
-    bad = call("edit_question", {"question_id": q["id"], "evidence": "Something the notes never say at all"})
-    assert bad.is_error and "evidence" in bad.content[0].text
-    good = call("edit_question", {"question_id": q["id"], "prompt": "What does the page table map?",
-                                  "options": ["Pages to frames", "Frames to disks", "Pages to processes", "Locks to threads"],
-                                  "answer_index": 0, "evidence": PAGING_QUOTE}).structured_content
-    assert good["status"] == "draft" and good["status_reason"].startswith("edited by")
-    assert call("edit_question", {"question_id": q["id"], "options": ["A", "A", "B", "C"]}).is_error
+    point = {"point": "It maps each page to a frame", "marks": 2, "keywords": ["frame"], "evidence": PAGING_QUOTE}
+    bad = call("edit_question", {"question_id": q["id"], "rubric": [point | {"evidence": "Something the notes never say at all"}]})
+    assert bad.is_error and "backed by the notes" in bad.content[0].text
+    good = call("edit_question", {"question_id": q["id"], "prompt": "What does the page table map?", "marks": 2,
+                                  "rubric": [point]}).structured_content
+    assert good["status"] == "draft" and good["status_reason"].startswith("edited by")   # approval mode in tests
+    assert good["rubric"][0]["evidence"] == PAGING_QUOTE and good["marks"] == 2
+    assert call("edit_question", {"question_id": q["id"], "rubric": []}).is_error
 
 
 def test_create_subject_rejects_duplicates():
@@ -249,9 +250,9 @@ def test_review_question_runs_on_the_judge_model_and_keeps_only_grounded_edits(m
     q = service.list_questions("CS501", "draft")[0]
     first = retrieval.read_topic(q["topic_id"])["passages"][0]
     pid, quote = first["id"], " ".join(first["content"].split()[:12])
-    edit = {"prompt": "Which is one of the four necessary conditions for deadlock?",
-            "options": ["Circular wait", "Paging", "Caching", "Hashing"], "answer_index": 0,
-            "explanation": "Circular wait is one of them.", "evidence": quote}
+    edit = {"prompt": "List the four necessary conditions for deadlock.", "marks": 2,
+            "rubric": [{"point": "Names the conditions", "marks": 2, "keywords": ["circular wait"], "evidence": quote}],
+            "model_answer": "Mutual exclusion, hold and wait, no preemption, circular wait."}
     kinds = use_agent_model(monkeypatch, ScriptedAgentModel(
         ("search_notes", {"subject": "CS501", "query": "deadlock conditions"}),
         ("submit", {"recommendation": "edit", "issues": ["vague wording"], "reasoning": f"See [{pid}].",
@@ -259,23 +260,24 @@ def test_review_question_runs_on_the_judge_model_and_keeps_only_grounded_edits(m
     out = call("review_question", {"question_id": q["id"]}).structured_content
     assert kinds == ["judge"]
     assert out["recommendation"] == "edit" and out["citations"] == [pid]
-    assert out["suggested_edit"]["evidence"] == quote and out["suggested_edit_dropped"] is None
+    assert out["suggested_edit"]["rubric"][0]["evidence"] == quote and out["suggested_edit_dropped"] is None
     assert service.list_questions("CS501", "draft")  # nothing was changed by the review
 
     use_agent_model(monkeypatch, ScriptedAgentModel(("submit", {
         "recommendation": "edit", "issues": [], "reasoning": "", "citations": [],
-        "suggested_edit": edit | {"evidence": "A sentence that the lecture notes do not contain"}})))
+        "suggested_edit": edit | {"rubric": [edit["rubric"][0] | {"evidence": "A sentence that the lecture notes do not contain"}]}})))
     out = call("review_question", {"question_id": q["id"]}).structured_content
-    assert out["suggested_edit"] is None and "evidence" in out["suggested_edit_dropped"]
+    assert out["suggested_edit"] is None and "backed by the notes" in out["suggested_edit_dropped"]
 
 
 def test_draft_questions_saves_grounded_drafts_under_the_cited_topic(monkeypatch):
     pid = a_passage_id("page table maps page number frame")
     topic_id = int(pid[1:].split("#")[0])
-    good = {"prompt": "What does a page table map each page number to?", "options": ["A frame number", "A disk block",
-            "A process id", "A cache line"], "answer_index": 0, "explanation": "Stated in the notes.",
-            "evidence": PAGING_QUOTE, "citation": pid}
-    ungrounded = good | {"prompt": "What is a TLB?", "evidence": "A TLB caches recent page table lookups in hardware"}
+    point = {"point": "Maps each page number to a frame number", "marks": 2, "keywords": ["frame"], "evidence": PAGING_QUOTE}
+    good = {"prompt": "What does a page table map each page number to?", "marks": 2, "rubric": [point],
+            "model_answer": "The page table maps each page number to a frame number.", "citation": pid}
+    ungrounded = good | {"prompt": "What is a TLB?",
+                         "rubric": [point | {"evidence": "A TLB caches recent page table lookups in hardware"}]}
     uncited = good | {"prompt": "Unretrieved?", "citation": "T999#1"}
     use_agent_model(monkeypatch, ScriptedAgentModel(
         ("search_notes", {"subject": "CS501", "query": "page table maps page number frame"}),

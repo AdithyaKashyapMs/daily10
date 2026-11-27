@@ -47,10 +47,11 @@ class ListQuestionsArgs(BaseModel):
 @tool("list_questions", F, ListQuestionsArgs,
       label=lambda a: f"Listing {'flagged ' if a.flagged_only else ''}{a.status or ''} questions in {a.subject.upper()}".replace("  ", " "))
 def list_questions(ctx: Context, a: ListQuestionsArgs) -> dict:
-    """Questions with their marked answer and review status; flagged and reported ones first."""
+    """Written questions with their marks and status; flagged and reported ones first. Questions go
+    live automatically once their marking scheme is backed by the notes; nobody has to approve them."""
     rows = insights.filter_questions(service.list_questions(a.subject, a.status), a.flagged_only, a.topic_id)
-    keep = ("id", "topic_id", "topic", "prompt", "options", "answer_index", "level", "status", "status_reason", "reports")
-    return {"total": len(rows), "questions": [{k: q[k] for k in keep} | {"evidence": q["evidence"][:200]}
+    keep = ("id", "topic_id", "topic", "prompt", "marks", "level", "status", "status_reason", "reports")
+    return {"total": len(rows), "questions": [{k: q[k] for k in keep} | {"scheme": [p["point"] for p in q["rubric"]]}
                                               for q in rows[:a.limit]]}
 
 
@@ -60,8 +61,8 @@ class QuestionArg(BaseModel):
 
 @tool("get_question", F, QuestionArg, label=lambda a: f"Opening question {a.question_id}")
 def get_question(ctx: Context, a: QuestionArg) -> dict:
-    """One question in full: options, marked answer, evidence quote, status and reason, student
-    reports, automatic check results and how students have answered it."""
+    """One question in full: marks, marking scheme (with the notes quote behind each point), model
+    answer, status and reason, student reports, automatic check results and how students scored."""
     return insights.question_detail(a.question_id)
 
 
@@ -128,18 +129,19 @@ def set_question_status(ctx: Context, a: StatusArgs) -> dict:
 class EditArgs(BaseModel):
     question_id: int
     prompt: str | None = None
-    options: list[str] | None = Field(None, description="Exactly 4 distinct options")
-    answer_index: int | None = Field(None, ge=0, le=3)
-    explanation: str | None = None
-    evidence: str | None = Field(None, description="Word-for-word quote from the topic's notes")
+    marks: int | None = Field(None, description="2, 5 or 10")
+    rubric: list[dict] | None = Field(None, description="Marking points {point, marks, keywords, evidence}: evidence "
+                                                       "is a word-for-word quote from the topic's notes")
+    model_answer: str | None = None
+    tip: str | None = None
 
 
 @tool("edit_question", F, EditArgs, confirm=True, label=lambda a: f"Editing question {a.question_id}",
       summary=lambda a: f"Edit question #{a.question_id}: " + ", ".join(
-          k for k in ("prompt", "options", "answer_index", "explanation", "evidence") if getattr(a, k) is not None))
+          k for k in ("prompt", "marks", "rubric", "model_answer", "tip") if getattr(a, k) is not None))
 def edit_question(ctx: Context, a: EditArgs) -> dict:
-    """Change a question (e.g. a reviewer's suggested edit). Evidence must quote the topic's notes
-    word for word. The question goes back to draft for approval."""
+    """Change a question (e.g. a reviewer's suggested edit). Every marking point's evidence must
+    quote the topic's notes word for word; the checked edit stays live."""
     changes = a.model_dump(exclude={"question_id"})
     return service.edit_question(a.question_id, changes, editor=f"{ctx.actor} via assistant")
 

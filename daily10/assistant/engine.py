@@ -12,7 +12,7 @@ Everything the UI needs arrives as events (streamed over SSE by the API):
     token      a piece of the reply text
     step       a tool starting / finishing ("Searching CC701 notes for 'cron'"), with a short result
     plan       the agent's checklist (update_plan)
-    quiz       a practice question card (no answer)          answer   feedback after check_answer
+    quiz       a written practice question (no scheme)       answer   marks and feedback after check_answer
     confirm    a proposed change waiting for approval         confirm_resolved   approved / declined
     message    the final reply, with verified citations and any unverified ones
     waiting    paused for approval                            error    something went wrong
@@ -281,7 +281,8 @@ def _ui_card(kind: str, result: dict) -> dict | None:
         return {"type": "plan", "steps": result.get("plan", [])}
     if kind == "quiz" and result.get("question"):
         return {"type": "quiz", "question": result["question"]}
-    if kind == "answer":
-        return {"type": "answer", **{k: result[k] for k in (
-            "question_id", "correct", "your_choice", "correct_option", "explanation", "evidence_from_notes", "next_review")}}
+    if kind == "answer" and result.get("marked"):
+        return {"type": "answer", **{k: result.get(k) for k in (
+            "question_id", "scored", "marks", "passed", "covered", "partly", "missed", "mistakes", "tip",
+            "model_answer", "next_review")}}
     return None

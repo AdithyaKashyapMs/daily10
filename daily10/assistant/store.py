@@ -15,6 +15,8 @@ def _now() -> datetime:
 
 
 def create_conversation(owner_kind: str, owner_id: int, title: str) -> AssistantConversation:
+    # The web app appends "[On screen: …]" context to doubts; the title is what the student typed.
+    title = title.split("\n\n[On screen:", 1)[0]
     with db.session() as s:
         c = AssistantConversation(id=str(uuid.uuid4()), owner_kind=owner_kind, owner_id=owner_id,
                                   title=(" ".join(title.split())[:80] or "New chat"))

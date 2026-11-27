@@ -162,7 +162,8 @@ def delete(conversation_id: str, ctx: Context = Depends(context)):
 @router.get("/starters")
 def starters(ctx: Context = Depends(context)):
     if ctx.role == "faculty":
-        subjects = sorted(service.list_subjects(), key=lambda s: -s["topics"])  # the one with content
-        code = subjects[0]["code"] if subjects else "CC701"
+        # Their own subject with the most content, else any subject with content.
+        subjects = sorted(service.list_subjects(), key=lambda s: (s.get("created_by") != ctx.owner_id, -s["topics"]))
+        code = subjects[0]["code"] if subjects else "your subject"
         return [{k: v.replace("CC701", code) for k, v in s.items()} for s in STARTERS["faculty"]]
     return STARTERS["student"]

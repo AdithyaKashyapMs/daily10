@@ -172,34 +172,36 @@ def ask_notes(subject: str, question: str, ctx: Context | None = None, asker: st
 
 class SuggestedEdit(BaseModel):
     prompt: str
-    options: list[str]
-    answer_index: int
-    explanation: str
-    evidence: str = Field(description="Quote copied word for word from THIS question's topic notes")
+    marks: int = Field(description="2, 5 or 10")
+    rubric: list[dict] = Field(description="Marking points: {point, marks, keywords, evidence (word-for-word quote "
+                                           "from THIS question's topic notes)}, adding up to marks")
+    model_answer: str
+    tip: str = ""
 
 
 class ReviewOutput(BaseModel):
-    recommendation: Literal["approve", "reject", "edit"]
+    recommendation: Literal["keep", "remove", "edit"]
     issues: list[str] = Field(default_factory=list)
     reasoning: str = Field(description="2-4 sentences citing passages like [T12#3]")
     citations: list[str] = Field(default_factory=list)
-    suggested_edit: dict | None = Field(None, description="For 'edit': prompt, options (4), answer_index (0-3), "
-                                                          "explanation, evidence (word-for-word quote from the notes)")
+    suggested_edit: dict | None = Field(None, description="For 'edit': prompt, marks, rubric, model_answer, tip")
 
 
 REVIEWER = AgentSpec(
     name="reviewer", output=ReviewOutput, model="judge",
-    instructions="Review a multiple-choice question before a faculty member approves it. Is the marked answer "
-                 "right, is exactly one option correct, is it answerable from the notes, is it clear? Search "
-                 "other topics too if the question touches them.\n"
-                 "approve: exactly one option is correct according to the notes, it is the marked one, clear wording.\n"
-                 "edit: fixable (ambiguous wording, a second defensible option, wrong marked answer); give suggested_edit.\n"
-                 "reject: the notes don't support it, or it tests trivia not worth fixing.")
+    instructions="Review a written exam question and its marking scheme (students see it already; it went live "
+                 "after automatic checks). Is it answerable from the notes, is every marking point correct, does "
+                 "the scheme cover what the marks call for, is the model answer right and in exam style, is the "
+                 "question clear? Search other topics too if the question touches them.\n"
+                 "keep: correct and clear.\n"
+                 "edit: fixable (a wrong or missing marking point, vague wording, marks that don't fit); give "
+                 "suggested_edit.\n"
+                 "remove: the notes don't support it, or it isn't worth asking.")
 
 
 class QuestionReview(BaseModel):
     question_id: int
-    recommendation: str = Field(description="approve | reject | edit (advice only; nothing is changed)")
+    recommendation: str = Field(description="keep | remove | edit (advice only; nothing is changed)")
     issues: list[str]
     reasoning: str
     suggested_edit: SuggestedEdit | None = Field(
@@ -217,13 +219,13 @@ def review_question(question_id: int, ctx: Context | None = None) -> QuestionRev
     """Checks one question against the subject's notes, on the judge model. Changes nothing."""
     q = insights.question_detail(question_id)
     topic = retrieval.read_topic(q["topic_id"])
-    options = "\n".join(f"  {i}. {o}" for i, o in enumerate(q["options"]))
+    scheme = "\n".join(f"  ({p.get('marks')} marks) {p.get('point')}  [evidence: {p.get('evidence', '')[:160]}]"
+                       for p in q["rubric"])
     notes = "\n".join(f"[{p['id']}] {p['content']}" for p in topic["passages"])
-    task = (f"Subject {q['subject']}. QUESTION {q['id']} (topic {q['topic_id']}: {q['topic']}): {q['prompt']}\n"
-            f"OPTIONS:\n{options}\nMARKED ANSWER: {q['answer_index']}\nEXPLANATION: {q['explanation']}\n"
-            f"EVIDENCE QUOTED: {q['evidence']}\nCURRENT STATUS: {q['status']} "
-            f"({q['status_reason'] or 'no reason recorded'}); student reports: {q['reports']}; "
-            f"automatic checks: {q['automatic_issues'] or 'none'}; student results: {q['student_results']}\n\n"
+    task = (f"Subject {q['subject']}. QUESTION {q['id']} (topic {q['topic_id']}: {q['topic']}), {q['marks']} marks: "
+            f"{q['prompt']}\nMARKING SCHEME:\n{scheme}\nMODEL ANSWER:\n{q['model_answer']}\n"
+            f"CURRENT STATUS: {q['status']} ({q['status_reason'] or 'no reason recorded'}); student reports: "
+            f"{q['reports']}; automatic checks: {q['automatic_issues'] or 'none'}; student results: {q['student_results']}\n\n"
             f"THIS TOPIC'S NOTES:\n{notes[:6000]}")
     seed = citations.collect({**topic, "passages": topic["passages"]}, {})   # given in the task, so citable
     r = run(REVIEWER, task, _faculty(ctx), q["subject"], seed=seed)
@@ -234,14 +236,15 @@ def review_question(question_id: int, ctx: Context | None = None) -> QuestionRev
     if out.suggested_edit:
         try:
             e = SuggestedEdit.model_validate(out.suggested_edit)
-            checked = generate.GeneratedQuestion(question=e.prompt, options=e.options, answer_index=e.answer_index,
-                                                 explanation=e.explanation, evidence=e.evidence)
+            checked = generate.GeneratedQuestion(question=e.prompt, marks=e.marks, rubric=e.rubric,
+                                                 model_answer=e.model_answer, tip=e.tip)
             issue = generate.grounding_issue(checked, "\n".join(p["content"] for p in topic["passages"]))
             if issue:
                 dropped = issue
             else:
-                edit = SuggestedEdit(prompt=checked.question, options=checked.options, answer_index=checked.answer_index,
-                                     explanation=checked.explanation, evidence=checked.evidence)
+                edit = SuggestedEdit(prompt=checked.question, marks=checked.marks,
+                                     rubric=[p.model_dump() for p in checked.rubric],
+                                     model_answer=checked.model_answer, tip=checked.tip)
         except ValidationError as err:
             dropped = f"invalid edit: {err.errors()[0]['msg']}"
 
@@ -253,15 +256,20 @@ def review_question(question_id: int, ctx: Context | None = None) -> QuestionRev
 
 # --- Writer ---------------------------------------------------------------------------------
 
+class DraftRubricPoint(BaseModel):
+    point: str
+    marks: float
+    keywords: list[str] = Field(default_factory=list)
+    evidence: str = Field(description="Quote copied word for word from the cited passage")
+
+
 class DraftQuestion(BaseModel):
     prompt: str
-    options: list[str] = Field(description="4 options")
-    answer_index: int = Field(description="0-3")
-    explanation: str = Field(description="1-2 sentences")
-    evidence: str = Field(description="Quote copied word for word from the cited passage")
+    marks: int = Field(description="2 (define/list), 5 (explain how/why) or 10 (full exam answer)")
+    rubric: list[DraftRubricPoint] = Field(description="The marking scheme, adding up to marks")
+    model_answer: str = Field(description="A full-marks answer in exam style: definition, headed points, example")
+    tip: str = ""
     citation: str = Field(description="The ONE passage id the evidence comes from, e.g. T12#3")
-    level: Literal["warmup", "core", "exam"] = Field("core", description="warmup: what a term means; "
-                                                     "core: why/how it works; exam: apply it, past-paper style")
 
 
 class WriterOutput(BaseModel):
@@ -270,19 +278,19 @@ class WriterOutput(BaseModel):
 
 WRITER = AgentSpec(
     name="writer", output=WriterOutput,
-    instructions="Write new multiple-choice questions. First find where the notes cover the focus area (search, "
-                 "then read the best topic). Past papers show what examiners ask; aim at that. Test understanding, "
-                 "not trivia. No 'all/none of the above'. Each question must be answerable from its cited passage.")
+    instructions="Write new written exam questions with marking schemes. First find where the notes cover the "
+                 "focus area (search, then read the best topic). Past papers show what examiners ask and for how "
+                 "many marks; aim at that. Each marking point needs a word-for-word quote from its cited passage.")
 
 
 class DraftResult(BaseModel):
-    created: list[dict] = Field(description="Saved questions: status draft (needs approval) or auto_rejected")
+    created: list[dict] = Field(description="Saved questions: approved (live) or auto_rejected (failed a check)")
     discarded: list[str] = Field(description="Questions the model wrote that couldn't be saved, and why")
     steps: list[str]
 
 
 def draft_questions(subject: str, focus: str, n: int, ctx: Context | None = None, actor: str = "faculty") -> DraftResult:
-    """Finds the notes on `focus`, writes questions, saves the grounded ones as drafts."""
+    """Finds the notes on `focus`, writes written questions, saves the grounded ones (live with auto-publish)."""
     ctx = _faculty(ctx, actor)
     n = max(1, min(n, 6))
     r = run(WRITER, f"Write {n} questions for students of subject {subject.upper()} about: {focus}.", ctx, subject)
@@ -294,8 +302,9 @@ def draft_questions(subject: str, focus: str, n: int, ctx: Context | None = None
             discarded.append(f"{raw.prompt[:80]}: cites {cite or 'nothing'}, not a retrieved notes passage")
             continue
         try:
-            q = generate.GeneratedQuestion(question=raw.prompt, options=raw.options, answer_index=raw.answer_index,
-                                           explanation=raw.explanation, evidence=raw.evidence, level=raw.level)
+            q = generate.GeneratedQuestion(question=raw.prompt, marks=raw.marks,
+                                           rubric=[p.model_dump() for p in raw.rubric],
+                                           model_answer=raw.model_answer, tip=raw.tip)
         except ValidationError as err:
             discarded.append(f"{raw.prompt[:80]}: {err.errors()[0]['msg']}")
             continue

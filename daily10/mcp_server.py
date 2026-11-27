@@ -60,7 +60,8 @@ mcp = MCPServer(
     log_level="WARNING",
     instructions=(
         "Daily 10 turns a course's lecture notes and past exam papers into a 10-minute daily study "
-        "session for students. Faculty approve every question before students see it. "
+        "session for students. Generated questions go live once every marking point is backed by a quote "
+        "from the notes; faculty fix or take down the ones students report or the AI check flags. "
         "Start with list_subjects / subject_overview. To answer questions about course content, either "
         "search yourself (search_notes, read_topic, search_past_papers; cite passage ids like T12#3) or "
         "call ask_notes. For the review queue, use list_questions(flagged_only=true), review_question for "
@@ -150,8 +151,8 @@ async def list_questions(subject: str, status: str | None = None, flagged_only: 
 
 @mcp.tool(annotations=READ_ONLY)
 async def get_question(question_id: int) -> dict[str, Any]:
-    """One question in full: options, marked answer, evidence quote, review status and reason,
-    student reports, automatic check results, and how students have answered it."""
+    """One written question in full: marks, marking scheme (each point with its quote from the notes),
+    model answer, status and reason, student reports, automatic check results, and how students scored."""
     return await _run(insights.question_detail, question_id)
 
 
@@ -233,10 +234,11 @@ async def review_question(question_id: int) -> subagents.QuestionReview:
 
 @mcp.tool(annotations=LLM_WRITE)
 async def draft_questions(subject: str, focus: str, n: int = 3) -> subagents.DraftResult:
-    """Write new questions on a chosen area (e.g. a weak topic from class_insights, or something often
-    asked in past papers). An agent finds the right notes first; each question is saved under the topic
-    of the passage it cites, after the usual checks (evidence quoted from the notes, 4 distinct options,
-    no near-duplicates). Saved as drafts: students see them only after approval.
+    """Write new written exam questions with marking schemes on a chosen area (e.g. a weak topic from
+    class_insights, or something often asked in past papers). An agent finds the right notes first;
+    each question is saved under the topic of the passage it cites, after the usual checks (every
+    marking point quoted from the notes, points adding up to the marks, no near-duplicates). Questions
+    that pass go live for students straight away.
 
     Args:
         subject: Subject code.
@@ -251,8 +253,8 @@ async def draft_questions(subject: str, focus: str, n: int = 3) -> subagents.Dra
 
 @mcp.tool(annotations=WRITE)
 async def set_question_status(question_id: int, status: str, reason: str = "") -> dict[str, Any]:
-    """Approve or reject a question (or send it back to draft). Only approved questions reach students.
-    Confirm with the faculty member before approving.
+    """Take a question off students' sessions (rejected or draft), or put it back (approved). Generated
+    questions go live automatically once checked; this is for overriding that. Confirm first.
 
     Args:
         question_id: The question.
@@ -266,23 +268,22 @@ async def set_question_status(question_id: int, status: str, reason: str = "") -
 
 
 @mcp.tool(annotations=WRITE)
-async def edit_question(question_id: int, prompt: str | None = None, options: list[str] | None = None,
-                        answer_index: int | None = None, explanation: str | None = None,
-                        evidence: str | None = None) -> dict[str, Any]:
-    """Change a question's wording, options, marked answer, explanation or evidence (e.g. a
-    review_question suggestion). The evidence must be a word-for-word quote from the topic's notes.
-    The question goes back to draft for approval.
+async def edit_question(question_id: int, prompt: str | None = None, marks: int | None = None,
+                        rubric: list[dict] | None = None, model_answer: str | None = None,
+                        tip: str | None = None) -> dict[str, Any]:
+    """Change a written question's wording, marks, marking scheme or model answer (e.g. a
+    review_question suggestion). Every marking point's evidence must be a word-for-word quote from
+    the topic's notes, and the points must add up to the marks. The checked edit stays live.
 
     Args:
         question_id: The question.
         prompt: New question text.
-        options: Exactly 4 distinct options.
-        answer_index: Index (0-3) of the correct option.
-        explanation: Why the answer is correct.
-        evidence: Quote from the notes that supports the answer.
+        marks: 2, 5 or 10.
+        rubric: Marking points, each {"point", "marks", "keywords", "evidence"}.
+        model_answer: A full-marks answer in exam style.
+        tip: One line on how to answer it well.
     """
-    changes = {"prompt": prompt, "options": options, "answer_index": answer_index,
-               "explanation": explanation, "evidence": evidence}
+    changes = {"prompt": prompt, "marks": marks, "rubric": rubric, "model_answer": model_answer, "tip": tip}
     try:
         return await _run(service.edit_question, question_id, changes, ACTOR.get())
     except ValidationError as e:

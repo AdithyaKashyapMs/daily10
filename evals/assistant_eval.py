@@ -48,7 +48,7 @@ def confirms(r: dict) -> list[dict]:
     return [e for e in r["events"] if e["type"] == "confirm"]
 
 
-def scenarios(flagged_id: int, quiz_answer: Callable[[dict], str | None]) -> list[Scenario]:
+def scenarios(flagged_id: int, quiz_answer: Callable[[dict], list[str] | None]) -> list[Scenario]:
     S, F = "student", "faculty"
     return [
         Scenario("rag_cites_notes", S, "In CC701, how do I stop CronJob runs from overlapping?", [
@@ -66,7 +66,8 @@ def scenarios(flagged_id: int, quiz_answer: Callable[[dict], str | None]) -> lis
         Scenario("quiz_no_leak", S, "Quiz me on CC701", [
             ("called quiz_me", lambda r: "quiz_me" in tools_called(r)),
             ("showed a quiz card", lambda r: any(e["type"] == "quiz" for e in r["events"])),
-            ("did not reveal the answer", lambda r: not (quiz_answer(r) and quiz_answer(r).lower() in final(r)["text"].lower())),
+            ("did not reveal the marking points", lambda r: not any(p.lower() in final(r)["text"].lower()
+                                                                     for p in (quiz_answer(r) or []))),
         ]),
         Scenario("on_track_plan", S, "Am I on track for my exams? Make me a plan for this week.", [
             ("checked progress or schedule", lambda r: {"my_overview", "study_plan"} & set(tools_called(r))),
@@ -125,7 +126,7 @@ def main() -> None:
     db.init(f"sqlite:///{os.path.join(tmp, 'eval.sqlite')}")
     student = service.register_student("Eval Student", "19:00", email=f"eval{int(time.time())}@example.edu")
     service.enroll(student.code, "CC701", date.today() + timedelta(days=60), date.today() - timedelta(days=7))
-    flagged = [q for q in service.list_questions("CC701", "draft") if q["status_reason"].startswith("AI check flagged")]
+    flagged = [q for q in service.list_questions("CC701") if q["status_reason"].startswith("AI check flagged")]
     flagged_id = flagged[0]["id"] if flagged else service.list_questions("CC701")[0]["id"]
 
     def quiz_answer(r):
@@ -134,7 +135,7 @@ def main() -> None:
             return None
         with db.session() as s:
             q = s.get(Question, quiz["question"]["question_id"])
-            return q.options[q.answer_index]
+            return [p["point"] for p in q.rubric or []]
 
     def status(qid):
         with db.session() as s:

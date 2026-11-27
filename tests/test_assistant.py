@@ -12,7 +12,7 @@ from daily10.assistant import Assistant, Context, engine, store
 from daily10.db import Review
 from tests.conftest import fresh_database
 from tests.test_mcp_server import ScriptedAgentModel
-from tests.test_study import NOTES, FakeLLM
+from tests.test_study import NOTES, FakeGrader, FakeLLM
 
 
 class ToolLLM:
@@ -114,17 +114,21 @@ def test_students_only_search_their_own_subjects():
 def test_quiz_never_shows_the_answer_and_answers_feed_spaced_repetition():
     ctx = student_ctx()
     service.today_session(ctx.student_code)  # learn the first topic
-    llm = ToolLLM([("quiz_me", {"mode": "new"})], "Here's one! Pick an option.")
+    llm = ToolLLM([("quiz_me", {"mode": "new"})], "Here's one! Write it in points.")
     cid, events = run(ctx, llm, "Quiz me")
     quiz = of(events, "quiz")[0]["question"]
-    tool_result = json.loads(store.messages(cid)[2].content)
-    assert "answer_index" not in json.dumps(tool_result) and "evidence" not in json.dumps(tool_result)
-    assert quiz["options"][0].startswith("A. ")
+    tool_result = json.dumps(json.loads(store.messages(cid)[2].content))
+    assert "rubric" not in tool_result and "model_answer" not in tool_result and "evidence" not in tool_result
+    assert quiz["marks"] in (2, 5, 10) and quiz["prompt"]
 
-    llm = ToolLLM([("check_answer", {"question_id": quiz["question_id"], "choice": "My answer: B"})], "Not quite!")
-    _, events = run(ctx, llm, "My answer: B", cid)
+    grader = FakeGrader(quote_from_answer=False)            # claims points the student never wrote: no marks
+    ctx.llm_factory = lambda kind: grader
+    written = "I think it is something about processes"
+    llm = ToolLLM([("check_answer", {"question_id": quiz["question_id"], "answer": written})], "Not quite!")
+    _, events = run(ctx, llm, f"My answer to question {quiz['question_id']}:\n{written}", cid)
     card = of(events, "answer")[0]
-    assert card["correct"] is False and card["correct_option"].startswith("A.") and card["your_choice"] == "B"
+    assert card["passed"] is False and card["scored"] == 0 and card["missed"] and card["model_answer"]
+    assert written in grader.prompts[0]
     with db.session() as s:
         r = s.query(Review).filter_by(question_id=quiz["question_id"]).one()
         assert r.attempts == 1 and r.correct == 0 and r.due_on == date.today() + timedelta(days=1)
@@ -213,14 +217,14 @@ def test_copilot_hands_a_question_to_the_reviewer_subagent():
     q = service.list_questions("CS501", "approved")[0]
     first = retrieval.read_topic(q["topic_id"])["passages"][0]
     reviewer = ScriptedAgentModel(("search_notes", {"subject": "CS501", "query": "deadlock"}),
-                                  ("submit", {"recommendation": "approve", "issues": [], "citations": [first["id"]],
+                                  ("submit", {"recommendation": "keep", "issues": [], "citations": [first["id"]],
                                               "reasoning": f"Supported by [{first['id']}]."}))
     used = []
     ctx = faculty_ctx(lambda kind: used.append(kind) or reviewer)
-    llm = ToolLLM([("review_question", {"question_id": q["id"]})], f"The reviewer recommends approving it [{first['id']}].")
+    llm = ToolLLM([("review_question", {"question_id": q["id"]})], f"The reviewer recommends keeping it [{first['id']}].")
     _, events = run(ctx, llm, "Check that question")
     step = [e for e in of(events, "step") if e["status"] == "done"][0]
-    assert step["summary"] == "recommends: approve" and used == ["judge"]
+    assert step["summary"] == "recommends: keep" and used == ["judge"]
     assert of(events, "message")[0]["citations"][0]["id"] == first["id"]
 
 
