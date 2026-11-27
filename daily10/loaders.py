@@ -1,4 +1,4 @@
-"""Plain text from notes and exam papers: PDF, Word, PowerPoint, HTML, text."""
+"""Plain text from notes and exam papers: PDF (scanned too), Word, PowerPoint, HTML, text, images."""
 
 import logging
 import os
@@ -20,6 +20,12 @@ def _pdf(path: str) -> str:
                     pages[i] = pdf.pages[i].extract_text() or ""
         except Exception as e:
             log.warning("pdfplumber fallback failed: %s", e)
+    blank = [i for i, t in enumerate(pages) if len(t.strip()) < 20]
+    if blank:  # scanned pages have no text layer: read them as images
+        from daily10 import vision
+
+        for i, text in vision.read_pdf_pages(path, blank).items():
+            pages[i] = text
     return "\n\n".join(pages)
 
 
@@ -58,6 +64,13 @@ def extract_text(path: str, filename: str | None = None) -> str | None:
     handlers = {"pdf": _pdf, "docx": _docx, "pptx": _pptx, "html": _html, "htm": _html}
     if ext in handlers:
         return handlers[ext](path)
+    from daily10 import vision
+
+    if ext in vision.IMAGE_TYPES:
+        with open(path, "rb") as f:
+            return vision.read_image(f.read())
+    if ext in ("heic", "heif"):
+        raise vision.VisionError("iPhone HEIC photos can't be read yet: share or export them as JPEG.")
     if ext in ("txt", "md"):
         return open(path, encoding="utf-8", errors="ignore").read()
     return None
