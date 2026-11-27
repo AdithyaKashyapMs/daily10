@@ -1,17 +1,14 @@
 """
-How many generated questions are actually correct?
+How many generated written questions (and their marking schemes) are actually correct?
 
 Three layers, so the number isn't just "the AI grading itself":
 
-1. Automatic checks (no LLM): exactly 4 distinct options, a valid answer index, the evidence
-   quote really appears in the notes, no near-duplicate question in the same topic, and no
-   "all/none of the above" options.
+1. Automatic checks (no LLM): a marking scheme exists and adds up to the marks, every marking
+   point's quote really appears in the notes, there's a model answer, and no near-duplicate
+   question in the same topic.
 
-2. Independent judge (a different model family, JSON mode). It answers each question BLIND,
-   using only the topic's notes, without seeing the marked answer, and reports whether more
-   than one option is defensible or the notes don't answer it. A question counts as correct
-   when the judge picks the marked answer, finds exactly one right option, and the notes
-   answer it.
+2. Independent judge (a different model family, JSON mode), using only the topic's notes: can a
+   full-marks answer be written from them, is every marking point right, is the question clear.
 
 3. Human labels (`label` command): a person marks a sample correct / wrong. The report then
    shows the human-labelled accuracy and how well the judge agrees with the human, which is
@@ -46,10 +43,11 @@ def load_questions(subject_code: str) -> list[dict]:
         subject = s.scalar(select(Subject).where(Subject.code == subject_code.upper()))
         if subject is None:
             sys.exit(f"No subject {subject_code}")
-        rows = s.execute(select(Question, Topic).join(Topic).where(Topic.subject_id == subject.id)
+        rows = s.execute(select(Question, Topic).join(Topic).where(Topic.subject_id == subject.id,
+                                                                   Question.kind == "written")
                          .order_by(Topic.position, Question.id)).all()
         return [{"id": q.id, "topic_id": t.id, "topic": t.title or t.source, "notes": t.text, "prompt": q.prompt,
-                 "options": q.options, "answer_index": q.answer_index, "evidence": q.evidence,
+                 "marks": q.marks, "rubric": q.rubric, "model_answer": q.model_answer,
                  "status": q.status} for q, t in rows]
 
 
@@ -62,12 +60,11 @@ def label(questions: list[dict], n: int, seed: int = 7) -> None:
     todo = [q for q in questions if str(q["id"]) not in labels]
     random.Random(seed).shuffle(todo)
     print(f"{len(labels)} labelled so far. For each: [y] correct  [n] wrong  [s] skip  [q] quit\n"
-          "Correct = the marked answer is right according to the notes, and no other option is.\n")
+          "Correct = a full answer can be written from the notes and every marking point is right.\n")
     for q in todo[:n]:
-        print(f"[{q['topic']}]  #{q['id']}\n{q['prompt']}")
-        for k, o in enumerate(q["options"]):
-            print(f"   {'→' if k == q['answer_index'] else ' '} {k}. {o}")
-        print(f"   evidence: \"{q['evidence'][:200]}\"")
+        print(f"[{q['topic']}]  #{q['id']}  ({q['marks']} marks)\n{q['prompt']}")
+        for p in q["rubric"]:
+            print(f"   - [{p['marks']}] {p['point']}   \"{p.get('evidence', '')[:120]}\"")
         a = input("   correct? > ").strip().lower()[:1]
         if a == "q":
             break
@@ -94,8 +91,8 @@ def report(subject_code: str) -> dict:
         "judge_correct": round(sum(q["judge_correct"] for q in judged) / len(judged), 3) if judged else None,
         "judge_errors": len(questions) - len(judged),
         "judge_flags": {
-            "different_answer": sum(q["verdict"].get("chosen_index") != q["answer_index"] for q in judged),
-            "two_defensible_options": sum(q["verdict"].get("another_option_also_correct", False) for q in judged),
+            "wrong_marking_point": sum(not q["verdict"].get("rubric_correct", True) for q in judged),
+            "incomplete_scheme": sum(not q["verdict"].get("rubric_complete", True) for q in judged),
             "not_answerable_from_notes": sum(not q["verdict"].get("answerable_from_notes", True) for q in judged),
             "unclear": sum(not q["verdict"].get("clear", True) for q in judged),
         },

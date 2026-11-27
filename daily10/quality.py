@@ -1,12 +1,16 @@
 """
-Question quality checks, used by faculty review and by evals/question_quality.py.
+Question quality checks for written questions, used when questions are generated or edited, by
+the optional AI check, and by evals/question_quality.py.
 
-The evidence check at generation time only confirms the quote exists in the notes. That misses
-questions whose quote is real but doesn't support the answer (e.g. a YAML line quoted for a
-question about what the field means). So every generated question also gets an independent
-check: a different model family answers it blind, from the notes only, and reports whether
-another option is also defensible or the notes don't answer it. Failing questions stay drafts,
-marked "AI check flagged: ..." so faculty look at them first.
+1. Automatic checks (no LLM): there is a marking scheme, its points add up to the marks, every
+   point's quote really is in the notes, there's a model answer, and the question isn't a
+   near-duplicate of another one in the same topic.
+
+2. Independent judge (a different model family, JSON mode). It reads the question, its marking
+   scheme and the notes, and reports whether the notes answer it, whether every marking point
+   is correct by the notes, whether the scheme misses something the marks call for, and whether
+   the question is clear. With auto-publish on, a flagged live question is taken off students'
+   sessions (back to draft) until someone looks at it; nobody has to approve the rest.
 """
 
 import json
@@ -25,18 +29,20 @@ def _words(t: str) -> set[str]:
 
 
 def automatic_issues(q: dict, same_topic: list[dict]) -> list[str]:
+    """q: {"id", "prompt", "marks", "rubric", "model_answer", "notes"}."""
     from daily10.generate import evidence_found
 
     issues = []
-    opts = q["options"]
-    if len(opts) != 4 or len({o.strip().lower() for o in opts}) != 4:
-        issues.append("options not 4 distinct")
-    if not 0 <= q["answer_index"] < len(opts):
-        issues.append("invalid answer index")
-    if not evidence_found(q["evidence"], q["notes"]):
-        issues.append("evidence not in notes")
-    if any(re.search(r"\b(all|none|both) of the (above|these)\b", o, re.I) for o in opts):
-        issues.append("all/none-of-the-above option")
+    rubric = q.get("rubric") or []
+    if not rubric:
+        issues.append("no marking scheme")
+    elif abs(sum(float(p.get("marks", 0)) for p in rubric) - (q.get("marks") or 0)) > 0.01:
+        issues.append("marking points don't add up to the marks")
+    unbacked = [p for p in rubric if not evidence_found(p.get("evidence", ""), q["notes"])]
+    if unbacked:
+        issues.append(f"{len(unbacked)} marking point{'s' if len(unbacked) > 1 else ''} not backed by the notes")
+    if not (q.get("model_answer") or "").strip():
+        issues.append("no model answer")
     mine = _words(q["prompt"])
     for other in same_topic:
         if other["id"] < q["id"]:
@@ -50,37 +56,41 @@ def automatic_issues(q: dict, same_topic: list[dict]) -> list[str]:
 # --- 2. Independent judge --------------------------------------------------------------------
 
 class Verdict(BaseModel):
-    chosen_index: int = Field(description="Index 0-3 of the option the notes support as correct, or -1 if none")
-    another_option_also_correct: bool
     answerable_from_notes: bool
+    rubric_correct: bool = Field(description="Every marking point is right according to the notes")
+    rubric_complete: bool = Field(description="Nothing the marks clearly call for is missing")
     clear: bool = Field(description="The question is unambiguous and well written")
     note: str = ""
 
 
-JUDGE_PROMPT = """You are checking a multiple-choice question written for engineering students.
-Use ONLY the lecture notes below, not outside knowledge.
+JUDGE_PROMPT = """You are a senior examiner checking a written exam question and its marking scheme,
+written for engineering students. Use ONLY the lecture notes below, not outside knowledge.
 
 NOTES:
 {notes}
 
-QUESTION: {prompt}
-OPTIONS:
-{options}
+QUESTION ({marks} marks): {prompt}
+MARKING SCHEME:
+{rubric}
 
 Reply with one JSON object:
-- "chosen_index": the index (0-3) of the option the notes support as correct, or -1 if none is
-- "another_option_also_correct": true if a second option could also be defended from the notes
-- "answerable_from_notes": true if the notes contain enough to answer it
+- "answerable_from_notes": true if the notes contain enough to write a full-marks answer
+- "rubric_correct": true if every marking point is correct according to the notes
+- "rubric_complete": true if the scheme covers what a {marks}-mark answer to this question needs
 - "clear": true if the question is unambiguous and well written
 - "note": one short sentence on any problem, else ""
 """
 
 
+def _rubric_text(rubric: list[dict]) -> str:
+    return "\n".join(f"- ({p.get('marks')} marks) {p.get('point')}" for p in rubric)
+
+
 def judge(questions: list[dict], llm, progress: bool = False) -> dict[int, dict]:
     verdicts = {}
     for i, q in enumerate(questions, 1):
-        options = "\n".join(f"{k}. {o}" for k, o in enumerate(q["options"]))
-        prompt = JUDGE_PROMPT.format(notes=q["notes"][:6000], prompt=q["prompt"], options=options)
+        prompt = JUDGE_PROMPT.format(notes=q["notes"][:6000], prompt=q["prompt"], marks=q.get("marks"),
+                                     rubric=_rubric_text(q.get("rubric") or []))
         for attempt in range(4):
             try:
                 v = Verdict.model_validate(json.loads(llm.invoke(prompt).content))
@@ -105,10 +115,7 @@ def judge(questions: list[dict], llm, progress: bool = False) -> dict[int, dict]
 def judge_correct(q: dict, v: dict) -> bool | None:
     if "error" in v:
         return None
-    return (v["chosen_index"] == q["answer_index"] and not v["another_option_also_correct"]
-            and v["answerable_from_notes"])
-
-
+    return v["answerable_from_notes"] and v["rubric_correct"] and v["clear"]
 
 
 def flag_reason(q: dict, v: dict) -> str | None:
@@ -116,9 +123,9 @@ def flag_reason(q: dict, v: dict) -> str | None:
     if "error" in v:
         return None
     if not v["answerable_from_notes"]:
-        return "the notes don't explain this; the answer may come from outside knowledge"
-    if v["another_option_also_correct"]:
-        return "another option could also be correct"
-    if v["chosen_index"] != q["answer_index"]:
-        return f"an independent check chose option {chr(65 + v['chosen_index'])}" if 0 <= v["chosen_index"] < 4 else "an independent check found no correct option"
+        return "the notes don't cover this well enough for a full answer"
+    if not v["rubric_correct"]:
+        return "a marking point may be wrong" + (f": {v['note']}" if v.get("note") else "")
+    if not v["clear"]:
+        return "the question is unclear" + (f": {v['note']}" if v.get("note") else "")
     return None

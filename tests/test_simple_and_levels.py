@@ -1,4 +1,4 @@
-"""The "explain simply" layer, question levels and the warm-up -> core -> exam ladder (offline)."""
+"""The "explain simply" layer, question levels (2 / 5 / 10 marks) and the ladder (offline)."""
 
 import json
 from datetime import date, timedelta
@@ -7,9 +7,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
 
-from daily10 import db, scheduler, service
-from tests.conftest import fresh_database
-from tests.test_study import NOTES
+from daily10 import db, scheduler, service  # noqa: F401
+from tests.conftest import answer, fresh_database
+from tests.test_study import NOTES, written
 
 
 class LevelledLLM:
@@ -22,8 +22,7 @@ class LevelledLLM:
         self.prompts.append(prompt)
         notes = prompt.split("NOTES:\n", 1)[1]
         quote = " ".join(notes.split()[:12])
-        q = {"options": ["Circular wait", "Paging", "Caching", "Hashing"], "answer_index": 0,
-             "explanation": "Circular wait is one of the four conditions of a deadlock.", "evidence": quote}
+        q = lambda text, marks: written(text, marks, quote) | {"model_answer": "A deadlock is when processes wait forever."}
         layer = {"simple_explanation": "Processes get stuck waiting for each other, like cars at a jammed crossing.",
                  "analogy": "Four cars at a crossing, each waiting for the next to move.",
                  "glossary": [{"term": "deadlock", "meaning": "everyone waits forever"},
@@ -31,10 +30,10 @@ class LevelledLLM:
                               {"term": "Deadlock", "meaning": "duplicate"},                  # dropped: duplicate
                               {"term": "process"}]} if self.simple else {}                  # dropped: malformed
         pack = {"title": "Deadlocks", "summary": "Processes block each other.", "key_points": ["4 conditions"],
-                "questions": [q | {"question": "Exam: which condition breaks here?", "level": "exam"},
-                              q | {"question": "Core: why does it deadlock?", "level": "Core"},
-                              q | {"question": "Warm-up: what is a deadlock?", "level": "warm-up"},
-                              q | {"question": "Unlabelled?"}]} | layer
+                "questions": [q("Exam: describe deadlock handling in detail.", 10),
+                              q("Core: explain why it deadlocks.", 5),
+                              q("Warm-up: define a deadlock.", 2),
+                              q("Odd marks?", 3)]} | layer
 
         class R:
             content = json.dumps(pack)
@@ -46,9 +45,9 @@ def fresh():
     fresh_database()
 
 
-def subject(llm=None, approve=True, approve_simple=True):
+def subject(llm=None, approve=True, approve_simple=True, size=3):
     service.create_subject("cs501", "Operating Systems", "CSE", 5)
-    service.add_notes("CS501", [("os_notes.pdf", NOTES * 3)])
+    service.add_notes("CS501", [("os_notes.pdf", NOTES * size)])
     service.generate_questions("CS501", llm or LevelledLLM())
     if approve:
         for q in service.list_questions("CS501", "draft"):
@@ -71,7 +70,7 @@ def test_generation_stores_levels_and_a_grounded_simple_layer_as_a_draft():
     qs = service.list_questions("CS501", "draft")
     assert {q["prompt"].split(":")[0]: q["level"] for q in qs if ":" in q["prompt"]} == {
         "Exam": "exam", "Core": "core", "Warm-up": "warmup"}
-    assert next(q for q in qs if q["prompt"] == "Unlabelled?")["level"] == "core"
+    assert next(q for q in qs if q["prompt"] == "Odd marks?")["level"] == "warmup"    # 3 marks -> nearest, 2
 
     ex = service.list_explanations("CS501")
     assert ex and all(e["status"] == "draft" for e in ex)
@@ -79,41 +78,23 @@ def test_generation_stores_levels_and_a_grounded_simple_layer_as_a_draft():
     assert "simple_explanation" in LevelledLLM().invoke("NOTES:\nx").content
 
 
-def test_older_topics_get_only_the_simple_layer_backfilled():
+def test_topics_from_the_multiple_choice_era_get_written_questions_and_keep_their_title():
+    from daily10.db import Question
+
     subject(llm=LevelledLLM(simple=False), approve=False, approve_simple=False)
-    assert service.list_explanations("CS501") == []
-    before = len(service.list_questions("CS501"))
+    tid = service.topic_overview("CS501")[0]["id"]
+    service.rename_topic(tid, "Deadlocks (faculty title)")
+    with db.session() as s:                                   # make it look like an old multiple-choice install
+        for q in s.query(Question).all():
+            q.kind, q.status = "mcq", "retired"
+        s.commit()
+    assert service.list_questions("CS501", "draft") == []
 
     llm = LevelledLLM()
     stats = service.generate_questions("CS501", llm, limit=1)
-    assert stats["simple_explanations"] == 1 and stats["draft"] == 0
-    assert all("simple_explanation" in p and '"key_points"' not in p for p in llm.prompts)   # not a full pack
-    assert len(service.list_questions("CS501")) == before                 # no duplicate questions
-    service.generate_questions("CS501", llm)
-    assert len(service.list_explanations("CS501")) == len(service.topic_overview("CS501"))
-
-
-def test_backfill_also_tags_existing_question_levels():
-    subject(llm=LevelledLLM(simple=False), approve=False, approve_simple=False)
-    topic_id = service.topic_overview("CS501")[0]["id"]
-    ids = [q["id"] for q in service.list_questions("CS501") if q["topic_id"] == topic_id and q["status"] == "draft"]
-    before = {q["id"]: q["level"] for q in service.list_questions("CS501")}
-
-    class Tagger:
-        def invoke(self, prompt):
-            assert "QUESTIONS:" in prompt and f"{ids[0]}: " in prompt
-
-            class R:
-                content = json.dumps({"simple_explanation": "Stuck processes.", "analogy": "", "glossary": [],
-                                      "levels": {str(ids[0]): "Warm-up", str(ids[1]): "exam", "99999": "exam",
-                                                 str(ids[2]): "impossible"}})
-            return R()
-
-    stats = service.generate_questions("CS501", Tagger(), limit=1)
-    assert stats["levels_tagged"] == 2 and stats["simple_explanations"] == 1
-    levels = {q["id"]: q["level"] for q in service.list_questions("CS501")}
-    assert (levels[ids[0]], levels[ids[1]]) == ("warmup", "exam")
-    assert levels[ids[2]] == before[ids[2]]                            # an invalid level changes nothing
+    assert stats["topics"] == 1 and stats["draft"] == 4 and stats["simple_explanations"] == 1
+    assert service.topic_overview("CS501")[0]["title"] == "Deadlocks (faculty title)"      # kept
+    assert service.generate_questions("CS501", llm, limit=1)["topics"] == 1              # the next topic, not again
 
 
 def test_faculty_can_edit_approve_and_reject_the_simple_layer():
@@ -150,41 +131,41 @@ def test_wrong_answers_get_the_simple_explanation_with_the_terms_they_used():
     day = date.today()
     st = student(day)
     qs = service.today_session(st.code, day)["questions"]
-    wrong = service.submit_answer(st.code, qs[0]["id"], 1, day)
+    wrong = answer(st.code, qs[0]["id"], False, day)
     assert not wrong["correct"]
     assert wrong["simple"]["explanation"].startswith("Processes get stuck")
     assert [g["term"] for g in wrong["simple"]["glossary"]] == ["deadlock"]   # "deadlock" is in the explanation
-    right = service.submit_answer(st.code, qs[1]["id"], 0, day)
+    right = answer(st.code, qs[1]["id"], True, day)
     assert right["correct"] and right["simple"] is None
 
 
-def test_session_climbs_the_ladder_and_confident_students_skip_the_warmup():
-    subject()
+def test_session_climbs_the_ladder_and_confident_students_write_one_long_answer():
+    subject(size=6)
     day = date.today()
     st = student(day)
     s1 = service.today_session(st.code, day)
-    assert [q["level"] for q in s1["questions"]] == ["warmup", "core", "exam"]   # easiest first
+    assert [q["marks"] for q in s1["questions"]] == [2, 5]                   # a short answer, then a longer one
     assert all(q["kind"] == "new" for q in s1["questions"])
 
-    # Two days of all-correct answers (6, the minimum to judge): "confident" in CS501 on day 3.
-    for d in range(2):
+    # Three days of full marks (enough answers to judge): "confident" in CS501 on day 4.
+    for d in range(3):
         for q in service.today_session(st.code, day + timedelta(days=d))["questions"]:
-            service.submit_answer(st.code, q["id"], 0, day + timedelta(days=d))
-    new = [q for q in service.today_session(st.code, day + timedelta(days=2))["questions"] if q["kind"] == "new"]
-    assert [q["level"] for q in new] == ["core", "core", "exam"]          # no warm-up; still climbs
+            answer(st.code, q["id"], True, day + timedelta(days=d))
+    new = [q for q in service.today_session(st.code, day + timedelta(days=3))["questions"] if q["kind"] == "new"]
+    assert [q["marks"] for q in new] == [10]                                  # one full exam answer instead
 
 
 def test_struggling_students_start_on_the_simple_card():
-    subject()
+    subject(size=6)
     day = date.today()
     st = student(day)
     assert service.today_session(st.code, day)["card"]["start_simple"] is False     # too early to tell
-    for d in range(2):
+    for d in range(3):
         for q in service.today_session(st.code, day + timedelta(days=d))["questions"]:
-            service.submit_answer(st.code, q["id"], 1, day + timedelta(days=d))    # always wrong
-    s3 = service.today_session(st.code, day + timedelta(days=2))
-    assert s3["card"]["start_simple"] is True and s3["card"]["simple"] is not None
-    assert [q["level"] for q in s3["questions"] if q["kind"] == "new"] == ["warmup", "core", "exam"]
+            answer(st.code, q["id"], False, day + timedelta(days=d))               # always low marks
+    s4 = service.today_session(st.code, day + timedelta(days=3))
+    assert s4["card"]["start_simple"] is True and s4["card"]["simple"] is not None
+    assert [q["marks"] for q in s4["questions"] if q["kind"] == "new"] == [2, 2]     # two short answers
 
 
 def test_ladder_and_bands_are_pure_functions():
@@ -193,11 +174,13 @@ def test_ladder_and_bands_are_pure_functions():
     assert scheduler.learner_band(10, 7) == "steady"
     assert scheduler.learner_band(20, 18) == "confident"
     pool = [(1, "exam"), (2, "warmup"), (3, "core"), (4, "warmup")]
-    assert scheduler.pick_new_questions(pool, "steady") == [2, 3, 1]
-    assert scheduler.pick_new_questions(pool, "confident") == [2, 3, 1]   # one exam question: a warm-up fills in
-    assert scheduler.pick_new_questions([(3, "core"), (5, "exam"), (6, "exam"), (2, "warmup")], "confident") == [3, 5, 6]
+    assert scheduler.pick_new_questions(pool, "steady") == [2, 3]
+    assert scheduler.pick_new_questions(pool, "struggling") == [2, 4]
+    assert scheduler.pick_new_questions(pool, "confident") == [1]
+    assert scheduler.pick_new_questions([(3, "core"), (2, "warmup")], "confident") == [3]   # nearest to exam level
     assert scheduler.pick_new_questions([(7, "core")], "steady") == [7]
     assert scheduler.pick_new_questions([], "steady") == []
+    assert scheduler.estimate_minutes(True, [2, 5], False) == 8     # 2.5 min card + 2 + 4 min writing
 
 
 # --- API and migration -------------------------------------------------------------------------
