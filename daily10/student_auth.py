@@ -16,8 +16,7 @@ The web app keeps the session token in an httpOnly cookie (web_session.py); othe
 "Authorization: Bearer <token>". A session stays alive while it's used: each day of use pushes its
 expiry TOKEN_DAYS out, up to MAX_SESSION_DAYS after sign-in.
 
-Only hashes of passwords, reset tokens and session tokens are stored. Telegram is linked with a
-separate single-use code a signed-in student gets from the app.
+Only hashes of passwords, reset tokens and session tokens are stored.
 """
 
 import hashlib
@@ -41,7 +40,6 @@ WINDOW_MINUTES = 15
 RESET_MINUTES = 30
 TOKEN_DAYS = 60               # idle timeout: unused this long, the session ends
 MAX_SESSION_DAYS = 365        # absolute: sign in again after a year
-TELEGRAM_CODE_MINUTES = 30
 
 _EMAIL = re.compile(r"^[a-z0-9._%+\-]+@([a-z0-9\-]+\.)+[a-z]{2,}$")
 _DUMMY_HASH = None
@@ -228,30 +226,3 @@ def logout(token: str, everywhere: bool = False) -> None:
         else:
             s.delete(row)
         s.commit()
-
-
-# --- Telegram linking ----------------------------------------------------------------------
-
-def telegram_link_code(student_id: int) -> str:
-    """Single-use code for t.me/<bot>?start=<code>, valid TELEGRAM_CODE_MINUTES."""
-    code = secrets.token_urlsafe(12)
-    now = _now()
-    with db.session() as s:
-        s.execute(delete(OneTimeCode).where(OneTimeCode.purpose == "telegram", OneTimeCode.student_id == student_id))
-        s.add(OneTimeCode(purpose="telegram", student_id=student_id, code_hash=_hash(code),
-                          expires_at=now + timedelta(minutes=TELEGRAM_CODE_MINUTES), created_at=now))
-        s.commit()
-    return code
-
-
-def redeem_telegram_code(code: str) -> Student | None:
-    with db.session() as s:
-        row = s.scalar(select(OneTimeCode).where(OneTimeCode.purpose == "telegram",
-                                                 OneTimeCode.code_hash == _hash(code or "")))
-        if row is None:
-            return None
-        s.delete(row)
-        s.commit()
-        if _aware(row.expires_at) < _now():
-            return None
-        return s.get(Student, row.student_id)

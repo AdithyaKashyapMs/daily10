@@ -57,3 +57,11 @@ def get_agent_model(kind: str = "main", temperature: float = 0.0) -> AgentModel:
 def get_tool_llm(tools: list[dict], temperature: float = 0.0):
     """Chat model with native tool calling (for the assistant), falling back across keys and models."""
     return get_agent_model("main", temperature).bind_tools(tools)
+
+
+def get_grading_llm():
+    """The model that marks written answers (JSON mode), or None without a key: the app then
+    lets the student mark their own answer against the scheme."""
+    if not (config.GROQ_API_KEY or config.GROQ_FALLBACK_API_KEY):
+        return None
+    return get_json_llm()

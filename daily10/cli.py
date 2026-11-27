@@ -21,9 +21,9 @@ def _review(code: str) -> None:
     print(f"{len(drafts)} draft question(s). For each: [a]pprove, [r]eject, [s]kip, [q]uit.\n")
     for q in drafts:
         print(f"[{q['topic']}] {q['prompt']}" + (f"   ⚠ {q['status_reason']}" if q['status_reason'].startswith("AI check flagged") else ""))
-        for i, opt in enumerate(q["options"]):
-            print(f"   {'✓' if i == q['answer_index'] else ' '} {chr(65 + i)}. {opt}")
-        print(f"   evidence: \"{q['evidence']}\"")
+        print(f"   ({q['marks']} marks) scheme:")
+        for p in q["rubric"]:
+            print(f"     - [{p['marks']}] {p['point']}   \"{p.get('evidence', '')[:100]}\"")
         choice = input("   > ").strip().lower()[:1]
         if choice == "q":
             return

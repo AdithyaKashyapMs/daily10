@@ -13,7 +13,7 @@ reminder at the time they choose.
   scheduler.py  what to study today: coverage plan + Leitner spaced repetition
   service.py    the operations the API and UI use
   api.py        FastAPI routes under /study
-  notify.py     Telegram reminders
+  notify.py     daily reminder emails
   student_auth.py  student sign-in: college email + emailed code, device tokens
   mailer.py     sign-in code emails (SMTP)
   cli.py        setup commands for faculty/admins

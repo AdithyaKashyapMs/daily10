@@ -16,7 +16,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
-from daily10 import auth, content, ratelimit, service, student_auth
+from daily10 import auth, content, insights, ratelimit, service, student_auth
 from daily10.web_session import (
     FACULTY_COOKIE,
     STUDENT_COOKIE,
@@ -75,7 +75,7 @@ class FacultyLoginIn(BaseModel):
 
 
 def _faculty_out(f) -> dict:
-    return {"name": f.name, "email": f.email, "department": f.department}
+    return {"id": f.id, "name": f.name, "email": f.email, "department": f.department}
 
 
 def _faculty_session(response: Response, token: str, f, return_token: bool) -> dict:
@@ -125,6 +125,26 @@ def faculty_logout(request: Request, response: Response):
     return {"ok": True}
 
 
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(..., max_length=200)
+    new_password: str = Field(..., min_length=auth.MIN_PASSWORD, max_length=200)
+
+
+@router.post("/faculty/me/password")
+def faculty_change_password(body: PasswordChangeIn, request: Request):
+    f = resolve(request, FACULTY_COOKIE, auth.faculty_for_token, "Your session has expired. Please log in again.")
+    if f is None:
+        raise HTTPException(status_code=401, detail="Not logged in.")
+    token, _ = credential(request, FACULTY_COOKIE)
+    try:
+        auth.change_password(f.id, body.current_password, body.new_password, keep_token=token)
+    except auth.AuthError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return {"ok": True}
+
+
 # --- Faculty: content ------------------------------------------------------------------------
 
 class SubjectIn(BaseModel):
@@ -132,12 +152,41 @@ class SubjectIn(BaseModel):
     name: str = Field(..., min_length=2, max_length=200)
     department: str = ""
     semester: int = 0
+    exam_date: date | None = None
+
+
+def _faculty_id(request: Request) -> int | None:
+    f = resolve(request, FACULTY_COOKIE, auth.faculty_for_token, "Your session has expired. Please log in again.")
+    return f.id if f else None
 
 
 @router.post("/subjects", dependencies=[Depends(require_admin)])
-def create_subject(body: SubjectIn):
-    s = service.create_subject(body.code, body.name, body.department, body.semester)
+def create_subject(body: SubjectIn, request: Request):
+    s = service.create_subject(body.code, body.name, body.department, body.semester,
+                               created_by=_faculty_id(request), exam_date=body.exam_date)
     return {"code": s.code, "name": s.name}
+
+
+class SubjectPatch(BaseModel):
+    exam_date: date | None = None
+
+
+@router.patch("/subjects/{code}", dependencies=[Depends(require_admin)])
+def update_subject(code: str, body: SubjectPatch):
+    """Set the exam date for everyone taking the subject (null clears it: students pick their own)."""
+    try:
+        return service.set_subject_exam_date(code, body.exam_date)
+    except service.NotFound as e:
+        _not_found(e)
+
+
+@router.get("/subjects/{code}/insights", dependencies=[Depends(require_admin)])
+def class_insights(code: str):
+    """How the class is doing, led by a short list of actions."""
+    try:
+        return insights.class_insights(code)
+    except service.NotFound as e:
+        _not_found(e)
 
 
 @router.get("/subjects")
@@ -146,16 +195,40 @@ def subjects():
 
 
 async def _texts(files: list[UploadFile]) -> list[tuple[str, str]]:
-    out = []
+    """
+    (name, text) per document. Images sent together (photos of pages, screenshots) are read in
+    the order sent and joined into one document, so 12 photos of a chapter make one set of notes.
+    """
+    from daily10 import vision
+
+    out: list[tuple[str, str]] = []
+    pages: list[tuple[str, str]] = []
+
+    def flush():
+        if pages:
+            first = pages[0][0]
+            name = first if len(pages) == 1 else f"{first} + {len(pages) - 1} more page{'s' if len(pages) > 2 else ''}"
+            out.append((name, "\n\n".join(t for _, t in pages)))
+            pages.clear()
+
     for f in files:
-        suffix = os.path.splitext(f.filename or "")[1]
+        name = f.filename or "upload"
+        suffix = os.path.splitext(name)[1]
         with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
             tmp.write(await f.read())
             tmp.flush()
             try:
-                out.append((f.filename, content.read_file(tmp.name)))
+                text = content.read_file(tmp.name)
             except ValueError as e:
-                raise HTTPException(status_code=422, detail=str(e))
+                raise HTTPException(status_code=422, detail=f"{name}: {e}")
+        if not text.strip():
+            raise HTTPException(status_code=422, detail=f"No readable text in {name}.")
+        if suffix.lower().lstrip(".") in vision.IMAGE_TYPES:
+            pages.append((name, text))
+        else:
+            flush()
+            out.append((name, text))
+    flush()
     return out
 
 
@@ -168,8 +241,15 @@ async def upload_notes(code: str, files: list[UploadFile] = File(...)):
 
 
 @router.post("/subjects/{code}/past-papers", dependencies=[Depends(require_admin)])
-async def upload_past_paper(code: str, file: UploadFile = File(...), year: int | None = Form(default=None)):
-    (name, text), = await _texts([file])
+async def upload_past_paper(code: str, file: UploadFile | None = File(default=None),
+                            files: list[UploadFile] | None = File(default=None), year: int | None = Form(default=None)):
+    """One paper: a document, or photos/screenshots of its pages (read in order, as one paper)."""
+    uploads = [f for f in [file, *(files or [])] if f is not None]
+    if not uploads:
+        raise HTTPException(status_code=422, detail="Add the paper as a file or as photos of its pages.")
+    docs = await _texts(uploads)
+    name = docs[0][0]
+    text = "\n\n".join(t for _, t in docs)
     try:
         n = service.add_past_paper(code, text, year or content.year_from_name(name))
     except service.NotFound as e:
@@ -184,9 +264,72 @@ def generate(code: str, limit: int | None = None):
     from daily10.llm import get_json_llm
 
     try:
-        return service.generate_questions(code, get_json_llm(), limit=limit)
+        llm = get_json_llm()
+        stats = service.generate_questions(code, llm, limit=limit)
+        # Past exam questions get their model answers in the same run.
+        return stats | service.generate_model_answers(code, llm, limit=limit)
     except service.NotFound as e:
         _not_found(e)
+
+
+@router.get("/subjects/{code}/students/{student_id}", dependencies=[Depends(require_admin)])
+def student_detail(code: str, student_id: int):
+    """One student's plan, activity and topics in this subject, for their faculty or mentor."""
+    try:
+        return insights.student_detail(code, student_id)
+    except service.NotFound as e:
+        _not_found(e)
+
+
+@router.post("/subjects/{code}/model-answers/generate", dependencies=[Depends(require_admin)])
+def generate_model_answers(code: str, limit: int | None = None):
+    """Write model answers (drafts) for past exam questions that don't have one yet."""
+    from daily10.llm import get_json_llm
+
+    try:
+        return service.generate_model_answers(code, get_json_llm(), limit=limit)
+    except service.NotFound as e:
+        _not_found(e)
+
+
+@router.get("/subjects/{code}/model-answers", dependencies=[Depends(require_admin)])
+def model_answers(code: str, status: str | None = None):
+    """Past exam questions with their model answers, for faculty review."""
+    try:
+        return service.list_model_answers(code, status)
+    except service.NotFound as e:
+        _not_found(e)
+
+
+class ModelAnswerReviewIn(BaseModel):
+    status: str = Field(..., pattern="^(approved|rejected|draft)$")
+    answer: dict | None = None
+
+
+@router.post("/past-questions/{past_id}/model-answer", dependencies=[Depends(require_admin)])
+def review_model_answer(past_id: int, body: ModelAnswerReviewIn):
+    from pydantic import ValidationError
+
+    try:
+        return service.review_model_answer(past_id, body.status, body.answer)
+    except service.NotFound as e:
+        _not_found(e)
+    except ValidationError as e:
+        raise HTTPException(status_code=422, detail=f"That answer isn't in the right shape: {e.errors()[0]['msg']}")
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.post("/past-questions/{past_id}/model-answer/regenerate", dependencies=[Depends(require_admin)])
+def regenerate_model_answer(past_id: int):
+    from daily10.llm import get_json_llm
+
+    try:
+        return service.regenerate_model_answer(past_id, get_json_llm())
+    except service.NotFound as e:
+        _not_found(e)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
 
 @router.post("/subjects/{code}/check", dependencies=[Depends(require_admin)])
@@ -210,9 +353,51 @@ def topics(code: str):
 
 
 @router.get("/subjects/{code}/questions", dependencies=[Depends(require_admin)])
-def questions(code: str, status: str | None = None):
+def questions(code: str, status: str | None = None, reported: bool = False):
     try:
-        return service.list_questions(code, status)
+        out = service.list_questions(code, status)
+    except service.NotFound as e:
+        _not_found(e)
+    return [q for q in out if q["reports"]] if reported else out
+
+
+class BulkStatusIn(BaseModel):
+    question_ids: list[int] = Field(..., max_length=500)
+    status: str = Field(..., pattern="^(approved|rejected|draft)$")
+
+
+@router.post("/questions/status", dependencies=[Depends(require_admin)])
+def set_statuses(body: BulkStatusIn):
+    """Several questions at once (and undo: set them back to draft)."""
+    return {"changed": service.set_question_statuses(body.question_ids, body.status)}
+
+
+@router.post("/subjects/{code}/approve-checked", dependencies=[Depends(require_admin)])
+def approve_checked(code: str, topic_id: int | None = None):
+    """Approve every unreported draft that passed the AI check. Returns their ids, for undo."""
+    try:
+        return {"approved": service.approve_checked(code, topic_id)}
+    except service.NotFound as e:
+        _not_found(e)
+
+
+class TopicPatch(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+
+
+@router.patch("/topics/{topic_id}", dependencies=[Depends(require_admin)])
+def rename_topic(topic_id: int, body: TopicPatch):
+    try:
+        return service.rename_topic(topic_id, body.title)
+    except service.NotFound as e:
+        _not_found(e)
+
+
+@router.get("/topics/{topic_id}/preview", dependencies=[Depends(require_admin)])
+def preview_topic(topic_id: int):
+    """The topic as students see it: card and approved questions."""
+    try:
+        return service.topic_preview(topic_id)
     except service.NotFound as e:
         _not_found(e)
 
@@ -389,7 +574,7 @@ def student_logout(request: Request, response: Response, body: LogoutIn | None =
 
 class EnrollIn(BaseModel):
     subject_code: str
-    exam_date: date
+    exam_date: date | None = None   # ignored when faculty set the subject's exam date
 
 
 @router.post("/students/me/enroll")
@@ -398,12 +583,16 @@ def enroll(body: EnrollIn, code: str = Depends(current_student)):
         service.enroll(code, body.subject_code, body.exam_date)
     except service.NotFound as e:
         _not_found(e)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     return {"ok": True}
 
 
 class PrefsIn(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=120)
     notify_time: str | None = Field(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    explain_style: str | None = Field(None, pattern="^(simple|direct)$")
+    email_reminders: bool | None = None
 
 
 @router.get("/students/me")
@@ -416,18 +605,9 @@ def preferences(body: PrefsIn, code: str = Depends(current_student)):
     name = body.name.strip() if body.name else None
     if body.name is not None and not name:
         raise HTTPException(status_code=422, detail="Enter your name.")
-    service.set_preferences(code, notify_time=body.notify_time, name=name)
+    service.set_preferences(code, notify_time=body.notify_time, name=name, explain_style=body.explain_style,
+                            email_reminders=body.email_reminders)
     return {"ok": True}
-
-
-@router.post("/students/me/telegram-link")
-def telegram_link(code: str = Depends(current_student)):
-    """A single-use code for t.me/<bot>?start=<code>, so only this student can link their chat."""
-    student = service.get_student(code)
-    link = student_auth.telegram_link_code(student.id)
-    bot = os.getenv("TELEGRAM_BOT_USERNAME", "").lstrip("@")
-    return {"code": link, "url": f"https://t.me/{bot}?start={link}" if bot else None,
-            "expires_minutes": student_auth.TELEGRAM_CODE_MINUTES}
 
 
 @router.get("/students/me/today")
@@ -435,15 +615,152 @@ def today(code: str = Depends(current_student)):
     return service.today_session(code)
 
 
+MARKINGS_PER_HOUR = 60        # AI-marked answers per student per hour (each is a model call)
+MAX_PHOTO_BYTES = 12_000_000
+
+
 class AnswerIn(BaseModel):
     question_id: int
-    chosen_index: int = Field(..., ge=0, le=3)
+    text: str | None = Field(None, max_length=8000, description="The written answer, to be marked")
+    covered: list[int] | None = Field(None, description="Self-marking: indexes of the scheme points the answer covered")
+    partly: list[int] | None = Field(None, description="Self-marking: points covered only partly")
+    retry: bool = Field(False, description="The rewrite after seeing the scheme: marked, but doesn't move the review box")
+
+
+def _marking_llm(code: str):
+    """The marking model, or None (self-marking) once a student is over the hourly limit."""
+    from daily10.llm import get_grading_llm
+
+    try:
+        ratelimit.hit(f"marking:{code}", MARKINGS_PER_HOUR, 60)
+    except ratelimit.RateLimited:
+        return None
+    return get_grading_llm()
 
 
 @router.post("/students/me/answers")
 def answer(body: AnswerIn, code: str = Depends(current_student)):
+    """Mark a written answer point by point (or record the student's own marking)."""
+    self_marked = body.covered is not None or body.partly is not None
+    if not self_marked and not (body.text or "").strip():
+        raise HTTPException(status_code=422, detail="Write your answer first (or mark it yourself).")
     try:
-        return service.submit_answer(code, body.question_id, body.chosen_index)
+        return service.submit_answer(code, body.question_id, body.text, retry=body.retry,
+                                     llm=None if self_marked else _marking_llm(code),
+                                     covered=body.covered, partly=body.partly)
+    except service.NotFound as e:
+        _not_found(e)
+
+
+@router.post("/students/me/answers/photo")
+async def answer_photo(question_id: int = Form(...), retry: bool = Form(False), file: UploadFile = File(...),
+                       code: str = Depends(current_student)):
+    """A photo of a handwritten answer: read it, then mark it. Exams are handwritten: practise that way."""
+    from daily10 import vision
+
+    data = await file.read()
+    if len(data) > MAX_PHOTO_BYTES:
+        raise HTTPException(status_code=413, detail="That photo is too large (12 MB max).")
+    try:
+        return service.answer_from_photo(code, question_id, data, retry=retry, llm=_marking_llm(code))
+    except service.NotFound as e:
+        _not_found(e)
+    except vision.VisionError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.get("/students/me/questions/{question_id}/last-answer")
+def last_answer(question_id: int, code: str = Depends(current_student)):
+    """What the student wrote last time, to beat it on a review."""
+    return {"answer": service.last_answer(code, question_id)}
+
+
+@router.post("/students/me/today/test-out")
+def test_out(code: str = Depends(current_student)):
+    """"I know this, test me": harder questions instead of today's card."""
+    try:
+        return service.test_out(code)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+class ChooseSubjectIn(BaseModel):
+    subject_code: str = Field(..., max_length=32)
+
+
+@router.post("/students/me/today/subject")
+def choose_subject(body: ChooseSubjectIn, code: str = Depends(current_student)):
+    """Study this subject today instead of the one the scheduler picked (before starting)."""
+    try:
+        return service.choose_subject(code, body.subject_code)
+    except service.NotFound as e:
+        _not_found(e)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+class ExtraIn(BaseModel):
+    kind: str = Field(..., pattern="^(topic|mistakes)$")
+    subject_code: str | None = Field(None, max_length=32, description="Next topic from this subject (kind=topic)")
+
+
+@router.post("/students/me/extra")
+def extra(body: ExtraIn, code: str = Depends(current_student)):
+    """Beyond today's ten minutes: the next topic now, or practise past mistakes."""
+    try:
+        return service.extra_practice(code, body.kind, subject_code=body.subject_code)
+    except service.NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+
+
+class OutlineIn(BaseModel):
+    past_question_id: int
+    text: str = Field(..., max_length=5000)
+
+
+@router.post("/students/me/outlines")
+def save_outline(body: OutlineIn, code: str = Depends(current_student)):
+    """Save a past-exam answer outline (private) and get the topic's key points to compare with."""
+    try:
+        return service.save_outline(code, body.past_question_id, body.text)
+    except service.NotFound as e:
+        _not_found(e)
+
+
+@router.get("/students/me/topics")
+def my_topics(code: str = Depends(current_student)):
+    """Every topic of the student's subjects, to read again."""
+    return service.student_topics(code)
+
+
+@router.get("/students/me/topics/{topic_id}")
+def my_topic(topic_id: int, code: str = Depends(current_student)):
+    try:
+        return service.student_topic(code, topic_id)
+    except service.NotFound as e:
+        _not_found(e)
+
+
+@router.get("/students/me/search")
+def my_search(q: str = "", code: str = Depends(current_student)):
+    """Search the notes of the student's subjects."""
+    return service.search_student_notes(code, q[:200])
+
+
+@router.get("/students/me/past-papers")
+def past_papers(code: str = Depends(current_student)):
+    """Past exam questions for the student's subjects, with approved model answers marked."""
+    return service.past_papers(code)
+
+
+@router.get("/students/me/past-papers/{past_id}")
+def past_paper(past_id: int, code: str = Depends(current_student)):
+    try:
+        return service.past_paper(code, past_id)
     except service.NotFound as e:
         _not_found(e)
 
@@ -453,11 +770,21 @@ def progress(code: str = Depends(current_student)):
     return service.progress(code)
 
 
+@router.get("/students/me/home")
+def home(code: str = Depends(current_student)):
+    """The calm first screen: streak, per-subject progress and a one-line look at today (nothing is built yet)."""
+    return {**service.progress(code), "today": service.preview_today(code)}
+
+
+class ReportIn(BaseModel):
+    reason: str = Field("", max_length=200)
+
+
 @router.post("/questions/{question_id}/report")
-def report(question_id: int, _student: str = Depends(current_student)):
-    """A signed-in student says a question is wrong: it goes back to faculty review."""
+def report(question_id: int, body: ReportIn | None = None, code: str = Depends(current_student)):
+    """A signed-in student says a question is wrong: faculty see it first; enough reports pull it."""
+    student = service.get_student(code)
     try:
-        service.report_question(question_id)
+        return {"ok": True, **service.report_question(question_id, body.reason if body else "", student_id=student.id)}
     except service.NotFound as e:
         _not_found(e)
-    return {"ok": True}

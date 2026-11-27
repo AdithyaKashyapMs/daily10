@@ -6,23 +6,31 @@ import secrets
 from datetime import date, timedelta
 
 import logging
-from sqlalchemy import func, select
+from sqlalchemy import case, delete, func, select, update
 
-from daily10 import config, content, db, generate, scheduler
+from daily10 import config, content, db, generate, grade, scheduler
 from daily10.db import (
+    AnswerLog,
     DailySession,
     Enrollment,
+    PastAnswer,
     PastQuestion,
     Question,
+    QuestionReport,
     Review,
     Student,
     Subject,
     Topic,
     TopicProgress,
+    WrittenAnswer,
 )
 
 
 log = logging.getLogger(__name__)
+
+REPORTS_TO_HIDE = 2       # distinct students saying "this is wrong" before it's pulled from sessions
+OFTEN_MISSED_MIN = 10     # class answers before "most students miss this one" can be said
+OFTEN_MISSED_BELOW = 0.5
 
 
 class NotFound(LookupError):
@@ -31,9 +39,11 @@ class NotFound(LookupError):
 
 # --- Faculty / admin: content ------------------------------------------------------------
 
-def create_subject(code: str, name: str, department: str = "", semester: int = 0) -> Subject:
+def create_subject(code: str, name: str, department: str = "", semester: int = 0,
+                   created_by: int | None = None, exam_date: date | None = None) -> Subject:
     with db.session() as s:
-        subject = Subject(code=code.strip().upper(), name=name.strip(), department=department, semester=semester)
+        subject = Subject(code=code.strip().upper(), name=name.strip(), department=department, semester=semester,
+                          created_by=created_by, exam_date=exam_date)
         s.add(subject)
         s.commit()
         return subject
@@ -82,62 +92,71 @@ def add_past_paper(subject_code: str, text: str, year: int | None = None) -> int
         return len(questions)
 
 
+def _published() -> str:
+    """Status for generated content that passed its automatic checks: live, unless auto-publish is off."""
+    return "approved" if config.auto_publish() else "draft"
+
+
 def _store_simple(topic: Topic, layer: "generate.SimpleLayer") -> bool:
-    """Save a topic's simple layer as a draft for faculty review. False if the model gave nothing usable."""
+    """Save a topic's simple layer (live with auto-publish, else a draft). False if the model gave nothing usable."""
     if not layer.has_content():
         return False
     topic.simple_explanation, topic.analogy = layer.simple_explanation.strip(), layer.analogy.strip()
     topic.glossary = [g.model_dump() for g in layer.glossary]
-    topic.simple_status = "draft"
+    topic.simple_status = _published()
     return True
+
+
+def _rubric_dump(q: "generate.GeneratedQuestion") -> list[dict]:
+    return [p.model_dump() for p in q.rubric]
+
+
+def _new_question_row(topic: Topic, q: "generate.GeneratedQuestion", issue: str | None, reason: str = "") -> Question:
+    live = _published()
+    return Question(topic_id=topic.id, kind="written", prompt=q.question, marks=q.marks, rubric=_rubric_dump(q),
+                    model_answer=q.model_answer, explanation=q.tip, evidence=q.evidence, level=q.level,
+                    status="auto_rejected" if issue else live,
+                    status_reason=issue or reason or ("published: passed the automatic checks" if live == "approved" else ""))
 
 
 def generate_questions(subject_code: str, llm, only_missing: bool = True, limit: int | None = None) -> dict:
     """
-    Run the LLM over each topic: title, summary, key points, the simple layer and grounded
-    questions (all as drafts). Topics generated before the simple layer existed get just that
-    layer, and the same call tags their existing questions warmup / core / exam.
+    Run the LLM over each topic that has no written questions yet: title, summary, key points,
+    the simple layer and written questions with marking schemes. Questions whose every marking
+    point is backed by the notes go live straight away (auto-publish); the rest are auto_rejected.
+    A topic's existing title, summary and simple layer are kept (faculty may have edited them).
     `limit` counts LLM calls (topics), to stay inside free-tier quotas.
     """
     subject = get_subject(subject_code)
-    stats = {"topics": 0, "draft": 0, "auto_rejected": 0, "failed_topics": 0, "simple_explanations": 0,
-             "levels_tagged": 0}
+    stats = {"topics": 0, "published": 0, "draft": 0, "auto_rejected": 0, "failed_topics": 0, "simple_explanations": 0}
     with db.session() as s:
         topics = s.scalars(select(Topic).where(Topic.subject_id == subject.id).order_by(Topic.position)).all()
         for topic in topics:
-            backfill = bool(topic.summary) and not topic.simple_status
-            if only_missing and topic.summary and not backfill:
+            has_written = any(q.kind == "written" and q.status != "rejected" for q in topic.questions)
+            if only_missing and has_written:
                 continue
             if limit is not None and stats["topics"] >= limit:
                 break
             try:
-                if only_missing and backfill:
-                    existing = [(q.id, q.prompt) for q in topic.questions if q.status in ("draft", "approved")]
-                    layer, levels = generate.generate_simple(topic.text, llm, existing)
-                    stats["simple_explanations"] += _store_simple(topic, layer)
-                    for q in topic.questions:
-                        if q.id in levels:
-                            q.level = levels[q.id]
-                    stats["levels_tagged"] += len(levels)
-                    stats["topics"] += 1
-                    s.commit()
-                    continue
                 pack = generate.generate_pack(topic.text, llm)
             except Exception as e:
                 log.error(f"Generation failed for topic {topic.id}: {e}")
                 stats["failed_topics"] += 1
                 continue
-            topic.title, topic.summary, topic.key_points = pack.title, pack.summary, pack.key_points
-            stats["simple_explanations"] += _store_simple(topic, pack)
+            topic.title = topic.title or pack.title
+            topic.summary = topic.summary or pack.summary
+            topic.key_points = topic.key_points or pack.key_points
+            if not topic.simple_status:
+                stats["simple_explanations"] += _store_simple(topic, pack)
             for q in pack.questions:
-                issue = generate.grounding_issue(q, topic.text)
-                s.add(Question(
-                    topic_id=topic.id, prompt=q.question, options=q.options, answer_index=q.answer_index,
-                    explanation=q.explanation, evidence=q.evidence, level=q.level,
-                    status="auto_rejected" if issue else "draft", status_reason=issue or "",
-                ))
-                stats["auto_rejected" if issue else "draft"] += 1
+                row = _new_question_row(topic, q, generate.grounding_issue(q, topic.text))
+                s.add(row)
+                stats["published" if row.status == "approved" else row.status] += 1
             stats["topics"] += 1
+            s.flush()
+            for row in topic.questions:
+                if row.status == "approved" and row.kind == "written":
+                    _queue_for_learners(s, row)
             s.commit()
     return stats
 
@@ -154,6 +173,29 @@ def list_questions(subject_code: str, status: str | None = None) -> list[dict]:
         return sorted(views, key=lambda v: not (v["reports"] or v["status_reason"].startswith("AI check flagged")))
 
 
+def _queue_for_learners(s, q: Question) -> None:
+    """A question approved after students already practised its topic reaches them as a review
+    today, instead of never (reviews otherwise start only when a question is answered)."""
+    learners = s.scalars(select(TopicProgress.student_id).where(TopicProgress.topic_id == q.topic_id))
+    have = set(s.scalars(select(Review.student_id).where(Review.question_id == q.id)))
+    today = config.local_today()
+    for student_id in set(learners) - have:
+        s.add(Review(student_id=student_id, question_id=q.id, box=0, due_on=today, attempts=0, correct=0))
+
+
+def _set_status(s, q: Question, status: str, reason: str) -> None:
+    """Change a question's status. Approving it means faculty looked at it, so earlier student
+    reports are settled (a new report starts the count again)."""
+    was = q.status
+    q.status, q.status_reason = status, reason
+    if status == "approved":
+        if q.reports:
+            q.reports = 0
+            s.execute(delete(QuestionReport).where(QuestionReport.question_id == q.id))
+        if was != "approved":
+            _queue_for_learners(s, q)
+
+
 def set_question_status(question_id: int, status: str, reason: str = "") -> None:
     if status not in ("approved", "rejected", "draft"):
         raise ValueError("status must be approved, rejected or draft")
@@ -161,8 +203,43 @@ def set_question_status(question_id: int, status: str, reason: str = "") -> None
         q = s.get(Question, question_id)
         if not q:
             raise NotFound(f"No question {question_id}")
-        q.status, q.status_reason = status, reason
+        _set_status(s, q, status, reason)
         s.commit()
+
+
+def set_question_statuses(question_ids: list[int], status: str, reason: str = "") -> int:
+    """Several at once (bulk approve, and undo). Unknown ids are skipped. Returns how many changed."""
+    if status not in ("approved", "rejected", "draft"):
+        raise ValueError("status must be approved, rejected or draft")
+    with db.session() as s:
+        n = 0
+        for q in s.scalars(select(Question).where(Question.id.in_(question_ids or [-1]))):
+            _set_status(s, q, status, reason or q.status_reason)
+            n += 1
+        s.commit()
+        return n
+
+
+def approve_checked(subject_code: str, topic_id: int | None = None) -> list[int]:
+    """
+    Approve every draft that passed the independent AI check and that no student reported, so a
+    busy faculty member clears the routine ones in one tap. Flagged and reported questions still
+    need a look one by one. Returns the ids (for undo).
+    """
+    from daily10 import quality
+
+    subject = get_subject(subject_code)
+    with db.session() as s:
+        stmt = (select(Question).join(Topic).where(Topic.subject_id == subject.id, Question.status == "draft",
+                                                   Question.status_reason == quality.PASSED, Question.reports == 0))
+        if topic_id is not None:
+            stmt = stmt.where(Question.topic_id == topic_id)
+        ids = []
+        for q in s.scalars(stmt):
+            _set_status(s, q, "approved", "approved in bulk: passed the AI check")
+            ids.append(q.id)
+        s.commit()
+        return ids
 
 
 def set_question_level(question_id: int, level: str) -> dict:
@@ -223,31 +300,310 @@ def review_explanation(topic_id: int, status: str, changes: dict | None = None) 
         return _explanation_view(t)
 
 
+# --- Model answers for past exam questions -----------------------------------------------------
+
+def _norm_question(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _answer_meta(marks: int | None) -> dict:
+    m = marks or generate.DEFAULT_MARKS
+    return {"marks": m, "words": m * generate.WORDS_PER_MARK, "minutes": max(2, round(m * generate.MINUTES_PER_MARK))}
+
+
+def _past_view(pq: PastQuestion) -> dict:
+    t = pq.topic
+    return {"id": pq.id, "text": pq.text, "year": pq.year, "topic_id": pq.topic_id,
+            "topic": (t.title or t.source) if t else None, "status": pq.answer_status,
+            "check": pq.answer_check, "answer": pq.model_answer, **_answer_meta(pq.marks)}
+
+
+def generate_model_answers(subject_code: str, llm, only_missing: bool = True, limit: int | None = None) -> dict:
+    """
+    Write a model answer (live with auto-publish when its quotes check out) for each past exam question matched to a
+    topic. The same question asked in several years is generated once and shared.
+    `limit` counts LLM calls.
+    """
+    subject = get_subject(subject_code)
+    stats = {"model_answers": 0, "reused": 0, "failed": 0, "no_topic": 0}
+    with db.session() as s:
+        pqs = s.scalars(select(PastQuestion).where(PastQuestion.subject_id == subject.id)
+                        .order_by(PastQuestion.id)).all()
+        done = {_norm_question(p.text): p for p in pqs if p.answer_status and p.model_answer}
+        calls = 0
+        for pq in pqs:
+            if pq.topic is None:
+                stats["no_topic"] += 1
+                continue
+            if only_missing and pq.answer_status:
+                continue
+            twin = done.get(_norm_question(pq.text))
+            if twin is not None and twin.id != pq.id and (twin.marks or 0) == (pq.marks or 0):
+                pq.model_answer, pq.answer_status, pq.answer_check = twin.model_answer, twin.answer_status, twin.answer_check
+                stats["reused"] += 1
+                s.commit()
+                continue
+            if limit is not None and calls >= limit:
+                break
+            calls += 1
+            try:
+                answer, check = generate.generate_model_answer(pq.text, pq.topic.text, llm, pq.marks)
+            except Exception as e:
+                log.error(f"Model answer failed for past question {pq.id}: {e}")
+                stats["failed"] += 1
+                continue
+            # Live straight away (auto-publish) unless its quotes didn't check out against the notes.
+            unbacked = "aren't in the notes" in check or "no quotes" in check
+            pq.model_answer, pq.answer_status, pq.answer_check = answer.model_dump(), "draft" if unbacked else _published(), check
+            done[_norm_question(pq.text)] = pq
+            stats["model_answers"] += 1
+            s.commit()
+    return stats
+
+
+def list_model_answers(subject_code: str, status: str | None = None) -> list[dict]:
+    """Past exam questions with their model answers, for faculty review."""
+    subject = get_subject(subject_code)
+    with db.session() as s:
+        stmt = select(PastQuestion).where(PastQuestion.subject_id == subject.id, PastQuestion.answer_status != "")
+        if status:
+            stmt = stmt.where(PastQuestion.answer_status == status)
+        out, seen = [], {}
+        for p in s.scalars(stmt.order_by(PastQuestion.topic_id, PastQuestion.id)):
+            key = (_norm_question(p.text), p.marks or 0)
+            if key in seen:  # the same question from another year: one review covers both
+                seen[key]["asked"] += 1
+                continue
+            seen[key] = _past_view(p) | {"asked": 1}
+            out.append(seen[key])
+        return out
+
+
+def review_model_answer(past_question_id: int, status: str, answer: dict | None = None) -> dict:
+    """
+    Approve, reject or send back a model answer, optionally replacing it with an edited version.
+    Edits get the same checks as generated answers (shape, diagrams, mnemonic initials). The
+    decision applies to every copy of the same question from other years.
+    """
+    if status not in ("approved", "rejected", "draft"):
+        raise ValueError("status must be approved, rejected or draft")
+    with db.session() as s:
+        pq = s.get(PastQuestion, past_question_id)
+        if pq is None:
+            raise NotFound(f"No past question {past_question_id}")
+        if answer is not None:
+            ma = generate.ModelAnswer.model_validate(answer)
+            ma.diagrams = [d.tidy() for d in ma.diagrams if d.tidy().usable()]
+            if ma.mnemonic and not generate.mnemonic_ok(ma.mnemonic):
+                raise ValueError("The mnemonic's letters don't match the terms it stands for.")
+            if not ma.introduction.strip() or not ma.sections:
+                raise ValueError("A model answer needs an introduction and at least one section.")
+            pq.model_answer = ma.model_dump()
+            pq.answer_check = ""
+        if status == "approved" and not pq.model_answer:
+            raise ValueError("Nothing to approve: this question has no model answer yet.")
+        twins = s.scalars(select(PastQuestion).where(PastQuestion.subject_id == pq.subject_id,
+                                                     PastQuestion.id != pq.id)).all()
+        for p in [pq] + [t for t in twins if _norm_question(t.text) == _norm_question(pq.text)
+                         and (t.marks or 0) == (pq.marks or 0)]:
+            p.model_answer, p.answer_status, p.answer_check = pq.model_answer, status, pq.answer_check
+        s.commit()
+        return _past_view(pq)
+
+
+def regenerate_model_answer(past_question_id: int, llm) -> dict:
+    """Write a fresh draft for one past question (e.g. after rejecting the first one)."""
+    with db.session() as s:
+        pq = s.get(PastQuestion, past_question_id)
+        if pq is None:
+            raise NotFound(f"No past question {past_question_id}")
+        if pq.topic is None:
+            raise ValueError("This question isn't matched to a topic, so there are no notes to answer from.")
+        answer, check = generate.generate_model_answer(pq.text, pq.topic.text, llm, pq.marks)
+        pq.model_answer, pq.answer_status, pq.answer_check = answer.model_dump(), "draft", check
+        s.commit()
+        return _past_view(pq)
+
+
+def _enrolled_subject_ids(s, student: Student) -> list[int]:
+    return list(s.scalars(select(Enrollment.subject_id).where(Enrollment.student_id == student.id)))
+
+
+def past_papers(student_code: str) -> list[dict]:
+    """
+    Past exam questions for the student's subjects, in syllabus order, one entry per distinct
+    question (with every year it was asked). Model answers show only once faculty approve them.
+    """
+    student = get_student(student_code)
+    with db.session() as s:
+        out = []
+        written = set(s.scalars(select(PastAnswer.past_question_id).where(PastAnswer.student_id == student.id)))
+        for sid in _enrolled_subject_ids(s, student):
+            subject = s.get(Subject, sid)
+            pqs = s.scalars(select(PastQuestion).where(PastQuestion.subject_id == sid)).all()
+            groups: dict[str, list[PastQuestion]] = {}
+            for p in pqs:
+                groups.setdefault(_norm_question(p.text), []).append(p)
+            items = []
+            for group in groups.values():
+                group.sort(key=lambda p: (p.answer_status != "approved", -(p.year or 0), p.id))
+                p = group[0]
+                items.append({
+                    "id": p.id, "text": p.text, "marks": _answer_meta(p.marks)["marks"],
+                    "years": sorted({g.year for g in group if g.year}, reverse=True), "asked": len(group),
+                    "topic": (p.topic.title or p.topic.source) if p.topic else None,
+                    "position": p.topic.position if p.topic else 10**6,
+                    "has_answer": p.answer_status == "approved",
+                    "written": any(g.id in written for g in group),
+                })
+            items.sort(key=lambda i: (i["position"], -i["asked"], i["id"]))
+            out.append({"code": subject.code, "name": subject.name, "questions": items})
+        return out
+
+
+def past_paper(student_code: str, past_question_id: int) -> dict:
+    """One past exam question: the approved model answer and the student's own attempt."""
+    student = get_student(student_code)
+    with db.session() as s:
+        pq = s.get(PastQuestion, past_question_id)
+        if pq is None or pq.subject_id not in _enrolled_subject_ids(s, student):
+            raise NotFound(f"No past question {past_question_id}")
+        mine = s.scalar(select(PastAnswer).where(PastAnswer.student_id == student.id,
+                                                 PastAnswer.past_question_id == pq.id))
+        years = sorted({p.year for p in s.scalars(select(PastQuestion).where(PastQuestion.subject_id == pq.subject_id))
+                        if p.year and _norm_question(p.text) == _norm_question(pq.text)}, reverse=True)
+        return {"id": pq.id, "text": pq.text, "subject": s.get(Subject, pq.subject_id).name,
+                "topic": (pq.topic.title or pq.topic.source) if pq.topic else None, "years": years,
+                "answer": pq.model_answer if pq.answer_status == "approved" else None,
+                "pending": pq.answer_status == "draft",
+                "mine": mine.text if mine else "", **_answer_meta(pq.marks)}
+
+
+# --- Students: browse and search their notes ---------------------------------------------------------
+
+def student_topics(student_code: str) -> list[dict]:
+    """Every topic of the student's subjects, in syllabus order, marked learned / next / later."""
+    student = get_student(student_code)
+    with db.session() as s:
+        learned = dict(s.execute(select(TopicProgress.topic_id, TopicProgress.learned_on)
+                                 .where(TopicProgress.student_id == student.id)).all())
+        out = []
+        for sid in _enrolled_subject_ids(s, student):
+            sub = s.get(Subject, sid)
+            topics = s.scalars(select(Topic).where(Topic.subject_id == sid).order_by(Topic.position)).all()
+            nxt = next((t.id for t in topics if t.id not in learned), None)
+            out.append({"code": sub.code, "name": sub.name, "topics": [
+                {"id": t.id, "number": i, "title": t.title or t.source, "summary": t.summary[:160],
+                 "exam_weight": t.exam_weight, "learned_on": learned[t.id].isoformat() if t.id in learned else None,
+                 "next": t.id == nxt}
+                for i, t in enumerate(topics, 1)]})
+        return out
+
+
+def student_topic(student_code: str, topic_id: int) -> dict:
+    """One topic to read again: summary, key points, the simple version, the notes, its past questions."""
+    student = get_student(student_code)
+    with db.session() as s:
+        t = s.get(Topic, topic_id)
+        if t is None or t.subject_id not in _enrolled_subject_ids(s, student):
+            raise NotFound(f"No topic {topic_id}")
+        ids = list(s.scalars(select(Topic.id).where(Topic.subject_id == t.subject_id).order_by(Topic.position)))
+        i = ids.index(t.id)
+        learned = s.scalar(select(TopicProgress.learned_on).where(TopicProgress.student_id == student.id,
+                                                                  TopicProgress.topic_id == t.id))
+        past = s.scalars(select(PastQuestion).where(PastQuestion.topic_id == t.id)
+                         .order_by(PastQuestion.year.desc().nulls_last())).all()
+        seen, papers = set(), []
+        for p in past:
+            if _norm_question(p.text) in seen:
+                continue
+            seen.add(_norm_question(p.text))
+            papers.append({"id": p.id, "text": p.text, "year": p.year, "marks": _answer_meta(p.marks)["marks"],
+                           "has_answer": p.answer_status == "approved"})
+        return {"id": t.id, "number": i + 1, "of": len(ids), "subject": t.subject.name, "subject_code": t.subject.code,
+                "title": t.title or t.source, "summary": t.summary, "key_points": t.key_points or [],
+                "simple": _simple_layer(t), "source": t.source, "notes": t.text, "exam_weight": t.exam_weight,
+                "learned_on": learned.isoformat() if learned else None,
+                "previous_id": ids[i - 1] if i > 0 else None, "next_id": ids[i + 1] if i + 1 < len(ids) else None,
+                "past_questions": papers}
+
+
+def _snippet(text: str, query: str, width: int = 280) -> str:
+    """The part of a passage around the first query word it contains."""
+    import re
+
+    text = " ".join(text.split())
+    low = text.lower()
+    words = sorted((w for w in re.findall(r"[a-z0-9]{3,}", query.lower())), key=len, reverse=True)
+    at = min((i for i in (low.find(w) for w in words) if i >= 0), default=0)
+    start = max(0, at - width // 3)
+    if start:
+        space = text.find(" ", start)
+        start = space + 1 if 0 <= space < at else start
+    cut = text[start:start + width]
+    return ("…" if start else "") + cut + ("…" if start + width < len(text) else "")
+
+
+def search_student_notes(student_code: str, query: str, limit: int = 12) -> list[dict]:
+    """Search the notes of every subject the student takes; best passages first, grouped by topic."""
+    from daily10 import retrieval
+
+    student = get_student(student_code)
+    query = (query or "").strip()
+    if len(query) < 2:
+        return []
+    with db.session() as s:
+        codes = [s.get(Subject, sid).code for sid in _enrolled_subject_ids(s, student)]
+    hits = []
+    for code in codes:
+        for h in retrieval.search_notes(code, query, top_k=limit):
+            hits.append(h | {"subject": code})
+    hits.sort(key=lambda h: -h["score"])
+    out, seen = [], set()
+    for h in hits:
+        if h["score"] <= 0 or h["topic_id"] in seen:
+            continue
+        seen.add(h["topic_id"])
+        out.append({"topic_id": h["topic_id"], "topic": h["topic"], "subject": h["subject"],
+                    "snippet": _snippet(h["content"], query)})
+        if len(out) >= limit:
+            break
+    return out
+
+
+EDITABLE = {"prompt", "marks", "rubric", "model_answer", "tip"}
+
+
 def edit_question(question_id: int, changes: dict, editor: str = "faculty") -> dict:
     """
-    Change a question's wording, options, answer or evidence. The result goes through the same
-    checks as generated questions (4 distinct options, evidence quoted from the topic's notes)
-    and goes back to draft, so it is approved (and AI-checked) again before students see it.
+    Change a question's wording, marks, marking scheme or model answer. The result goes through
+    the same checks as generated questions (every marking point quoted from the topic's notes,
+    points adding up to the marks). A checked edit stays live with auto-publish (it was made by
+    a person, or by the agent on a person's request); without auto-publish it waits for approval.
     """
-    allowed = {"prompt", "options", "answer_index", "explanation", "evidence"}
-    unknown = set(changes) - allowed
+    unknown = set(changes) - EDITABLE
     if unknown:
-        raise ValueError(f"Can't edit {sorted(unknown)}; editable fields: {sorted(allowed)}")
+        raise ValueError(f"Can't edit {sorted(unknown)}; editable fields: {sorted(EDITABLE)}")
     with db.session() as s:
         q = s.get(Question, question_id)
         if not q:
             raise NotFound(f"No question {question_id}")
-        merged = {"prompt": q.prompt, "options": q.options, "answer_index": q.answer_index,
-                  "explanation": q.explanation, "evidence": q.evidence} | {k: v for k, v in changes.items() if v is not None}
-        checked = generate.GeneratedQuestion(question=merged["prompt"], options=merged["options"],
-                                             answer_index=merged["answer_index"], explanation=merged["explanation"],
-                                             evidence=merged["evidence"])
+        merged = {"question": q.prompt, "marks": q.marks, "rubric": q.rubric, "model_answer": q.model_answer,
+                  "tip": q.explanation}
+        for k, v in changes.items():
+            if v is not None:
+                merged["question" if k == "prompt" else k] = v
+        try:
+            checked = generate.GeneratedQuestion.model_validate(merged)
+        except Exception as e:
+            raise ValueError(f"That edit doesn't make a valid question: {e}")
         issue = generate.grounding_issue(checked, q.topic.text)
         if issue:
-            raise ValueError(f"{issue}: quote the evidence word for word from topic {q.topic_id}'s notes")
-        q.prompt, q.options, q.answer_index = checked.question, checked.options, checked.answer_index
-        q.explanation, q.evidence = checked.explanation, checked.evidence
-        q.status, q.status_reason = "draft", f"edited by {editor}; needs approval"
+            raise ValueError(f"{issue}: quote each point's evidence word for word from topic {q.topic_id}'s notes")
+        q.prompt, q.marks, q.rubric, q.level = checked.question, checked.marks, _rubric_dump(checked), checked.level
+        q.model_answer, q.explanation, q.evidence = checked.model_answer, checked.tip, checked.evidence
+        q.status = _published()
+        q.status_reason = f"edited by {editor}" + ("" if q.status == "approved" else "; needs approval")
         s.commit()
         return _question_view(q, q.topic, reveal=True)
 
@@ -260,29 +616,41 @@ def add_question(topic_id: int, q: "generate.GeneratedQuestion", reason: str) ->
         topic = s.get(Topic, topic_id)
         if not topic:
             raise NotFound(f"No topic {topic_id}")
-        same_topic = [{"id": x.id, "prompt": x.prompt} for x in topic.questions]
+        same_topic = [{"id": x.id, "prompt": x.prompt} for x in topic.questions if x.kind == "written"]
         issues = quality.automatic_issues(
-            {"id": 10**9, "prompt": q.question, "options": q.options, "answer_index": q.answer_index,
-             "evidence": q.evidence, "notes": topic.text}, same_topic)
-        row = Question(topic_id=topic.id, prompt=q.question, options=q.options, answer_index=q.answer_index,
-                       explanation=q.explanation, evidence=q.evidence, level=q.level,
-                       status="auto_rejected" if issues else "draft",
-                       status_reason="; ".join(issues) if issues else reason)
+            {"id": 10**9, "prompt": q.question, "marks": q.marks, "rubric": _rubric_dump(q),
+             "model_answer": q.model_answer, "notes": topic.text}, same_topic)
+        row = _new_question_row(topic, q, "; ".join(issues) if issues else None, reason)
         s.add(row)
+        s.flush()
+        if row.status == "approved":
+            _queue_for_learners(s, row)
         s.commit()
         return _question_view(row, topic, reveal=True)
 
 
-def report_question(question_id: int, reason: str = "") -> None:
-    """A student says the question is wrong: count it and send it back for faculty review."""
+def report_question(question_id: int, reason: str = "", student_id: int | None = None) -> dict:
+    """
+    A student says the question is wrong. Each student counts once. Faculty see it at the top of
+    their review list straight away; after REPORTS_TO_HIDE students it is also pulled from sessions
+    until faculty look at it (one confused student can't remove a good question for everyone).
+    """
     with db.session() as s:
         q = s.get(Question, question_id)
         if not q:
             raise NotFound(f"No question {question_id}")
+        if student_id is not None:
+            if s.scalar(select(QuestionReport).where(QuestionReport.student_id == student_id,
+                                                     QuestionReport.question_id == q.id)):
+                return {"reports": q.reports, "hidden": q.status != "approved"}
+            s.add(QuestionReport(student_id=student_id, question_id=q.id, reason=reason.strip()[:200]))
         q.reports += 1
         note = f": {reason.strip()[:200]}" if reason.strip() else ""
-        q.status, q.status_reason = "draft", f"reported by students ({q.reports}){note}"
+        q.status_reason = f"reported by students ({q.reports}){note}"
+        if q.reports >= REPORTS_TO_HIDE and q.status == "approved":
+            q.status = "draft"
         s.commit()
+        return {"reports": q.reports, "hidden": q.status != "approved"}
 
 
 def topic_overview(subject_code: str) -> list[dict]:
@@ -297,6 +665,46 @@ def topic_overview(subject_code: str) -> list[dict]:
             out.append({"id": t.id, "position": t.position, "title": t.title or t.source, "source": t.source,
                         "exam_weight": t.exam_weight, "questions": counts, "simple_status": t.simple_status})
         return out
+
+
+def set_subject_exam_date(subject_code: str, exam_date: date | None) -> dict:
+    """Faculty set the exam date once; every enrolled student's plan follows it."""
+    subject = get_subject(subject_code)
+    with db.session() as s:
+        sub = s.get(Subject, subject.id)
+        sub.exam_date = exam_date
+        if exam_date:
+            for e in s.scalars(select(Enrollment).where(Enrollment.subject_id == sub.id)):
+                e.exam_date = exam_date
+        s.commit()
+        return {"code": sub.code, "exam_date": exam_date.isoformat() if exam_date else None}
+
+
+def _topic(s, topic_id: int) -> Topic:
+    t = s.get(Topic, topic_id)
+    if not t:
+        raise NotFound(f"No topic {topic_id}")
+    return t
+
+
+def rename_topic(topic_id: int, title: str) -> dict:
+    with db.session() as s:
+        t = _topic(s, topic_id)
+        t.title = title.strip()[:200]
+        s.commit()
+        return {"id": t.id, "title": t.title}
+
+
+def topic_preview(topic_id: int) -> dict:
+    """A topic exactly as a student meets it: the card, then the approved questions (with answers,
+    so faculty can try them)."""
+    with db.session() as s:
+        t = _topic(s, topic_id)
+        card = _card(t, t.subject, start_simple=False) | {"simple": _simple_layer(t)}
+        questions = [_question_view(q, t, reveal=True) for q in sorted(t.questions, key=lambda q: (scheduler.LEVEL_ORDER.get(q.level, 1), q.id))
+                     if q.status == "approved"]
+        return {"card": card, "questions": questions, "simple_status": t.simple_status,
+                "drafts": sum(q.status == "draft" for q in t.questions)}
 
 
 # --- Students ------------------------------------------------------------------------------
@@ -317,8 +725,12 @@ def get_student(code: str) -> Student:
         return student
 
 
-def enroll(student_code: str, subject_code: str, exam_date: date, start_date: date | None = None) -> None:
+def enroll(student_code: str, subject_code: str, exam_date: date | None = None, start_date: date | None = None) -> None:
+    """Add a subject. If faculty set the exam date, that's the date (the student's is ignored)."""
     student, subject = get_student(student_code), get_subject(subject_code)
+    exam_date = subject.exam_date or exam_date
+    if exam_date is None:
+        raise ValueError("Pick your exam date: your faculty hasn't set one for this subject.")
     with db.session() as s:
         existing = s.scalar(select(Enrollment).where(Enrollment.student_id == student.id,
                                                      Enrollment.subject_id == subject.id))
@@ -330,28 +742,37 @@ def enroll(student_code: str, subject_code: str, exam_date: date, start_date: da
         s.commit()
 
 
-def set_preferences(student_code: str, notify_time: str | None = None, telegram_chat_id: str | None = None,
-                    name: str | None = None) -> None:
+EXPLAIN_STYLES = ("simple", "direct")
+
+
+def set_preferences(student_code: str, notify_time: str | None = None, name: str | None = None,
+                    explain_style: str | None = None, email_reminders: bool | None = None) -> None:
     student = get_student(student_code)
+    if explain_style is not None and explain_style not in EXPLAIN_STYLES:
+        raise ValueError(f"explain_style must be one of {', '.join(EXPLAIN_STYLES)}")
     with db.session() as s:
         st = s.get(Student, student.id)
+        if explain_style is not None:
+            st.explain_style = explain_style
         if name:
             st.name = name.strip()[:120]
         if notify_time:
             st.notify_time = notify_time
-        if telegram_chat_id is not None:
-            st.telegram_chat_id = telegram_chat_id or None  # "" unlinks
+        if email_reminders is not None:
+            st.email_reminders = email_reminders
         s.commit()
 
 
 # --- The daily session ---------------------------------------------------------------------
 
 def _question_view(q: Question, topic: Topic, reveal: bool = False) -> dict:
-    view = {"id": q.id, "topic": topic.title or topic.source, "prompt": q.prompt, "options": q.options,
-            "level": q.level or "core"}
+    """What a student sees before answering: the question and its marks (the scheme comes after)."""
+    view = {"id": q.id, "topic": topic.title or topic.source, "prompt": q.prompt, "marks": q.marks,
+            "level": q.level or "core", "words": q.marks * generate.WORDS_PER_MARK,
+            "minutes": scheduler.minutes_for_marks(q.marks)}
     if reveal:
-        view |= {"topic_id": topic.id, "answer_index": q.answer_index, "explanation": q.explanation, "evidence": q.evidence,
-                 "status": q.status, "status_reason": q.status_reason, "reports": q.reports}
+        view |= {"topic_id": topic.id, "rubric": q.rubric or [], "model_answer": q.model_answer, "tip": q.explanation,
+                 "evidence": q.evidence, "status": q.status, "status_reason": q.status_reason, "reports": q.reports}
     return view
 
 
@@ -360,7 +781,9 @@ def _subject_plans(s, student: Student) -> list[scheduler.SubjectPlan]:
     plans = []
     for e in s.scalars(select(Enrollment).where(Enrollment.student_id == student.id)):
         topic_ids = list(s.scalars(select(Topic.id).where(Topic.subject_id == e.subject_id).order_by(Topic.position)))
-        plans.append(scheduler.SubjectPlan(e.subject_id, e.exam_date, e.start_date, topic_ids, learned))
+        ready = set(s.scalars(select(Question.topic_id).join(Topic).where(Topic.subject_id == e.subject_id,
+                                                                         Question.status == "approved")))
+        plans.append(scheduler.SubjectPlan(e.subject_id, e.exam_date, e.start_date, topic_ids, learned, ready))
     return plans
 
 
@@ -377,40 +800,76 @@ def _terms_in(glossary: list[dict], text: str) -> list[dict]:
     return [g for g in glossary if f" {' '.join(generate._words(g['term']))} " in words]
 
 
-def _band(s, student_id: int, subject_id: int) -> str:
-    """The student's learner band in one subject, from their answers so far."""
+def _band(s, student: Student, subject_id: int) -> str:
+    """
+    The student's learner band in one subject, from their last RECENT_ANSWERS answers (so a student
+    who improves moves up quickly). Answers from before the history was kept count as a fallback;
+    with too few answers either way, the style they chose at sign-up decides.
+    """
+    recent = s.scalars(select(AnswerLog.correct).where(AnswerLog.student_id == student.id,
+                                                       AnswerLog.subject_id == subject_id, AnswerLog.retry.is_(False))
+                       .order_by(AnswerLog.id.desc()).limit(scheduler.RECENT_ANSWERS)).all()
+    if len(recent) >= scheduler.BAND_MIN_ANSWERS:
+        return scheduler.learner_band(len(recent), sum(recent), student.explain_style)
     attempts, correct = s.execute(
         select(func.coalesce(func.sum(Review.attempts), 0), func.coalesce(func.sum(Review.correct), 0))
         .select_from(Review).join(Question).join(Topic)
-        .where(Review.student_id == student_id, Topic.subject_id == subject_id)).one()
-    return scheduler.learner_band(int(attempts), int(correct))
+        .where(Review.student_id == student.id, Topic.subject_id == subject_id)).one()
+    return scheduler.learner_band(int(attempts), int(correct), student.explain_style)
 
 
-def _build_plan(s, student: Student, today: date) -> dict:
+def _card(topic: Topic, subject: Subject, start_simple: bool) -> dict:
+    return {"topic_id": topic.id, "subject": subject.name, "title": topic.title or topic.source,
+            "summary": topic.summary, "key_points": topic.key_points, "source": topic.source,
+            "exam_weight": topic.exam_weight, "start_simple": start_simple}
+
+
+def _new_questions(s, topic: Topic, band: str) -> list[int]:
+    available = s.execute(select(Question.id, Question.level)
+                          .where(Question.topic_id == topic.id, Question.status == "approved")).all()
+    return scheduler.pick_new_questions([(qid, level or "core") for qid, level in available], band)
+
+
+def _past_question(s, topic: Topic) -> dict | None:
+    past = s.scalar(select(PastQuestion).where(PastQuestion.topic_id == topic.id)
+                    .order_by(PastQuestion.year.desc().nulls_last(), PastQuestion.id))
+    return {"id": past.id, "text": past.text, "year": past.year, "marks": past.marks,
+            "has_answer": past.answer_status == "approved"} if past else None
+
+
+def _build_plan(s, student: Student, today: date, subject_id: int | None = None) -> dict:
+    """Today's plan. `subject_id` is the student's own pick; otherwise the most-behind subject."""
     plans = _subject_plans(s, student)
-    chosen = scheduler.pick_subject(plans, today)
-    plan: dict = {"day": today.isoformat(), "card": None, "questions": [], "past_question": None, "notes": []}
+    if subject_id is None:
+        chosen = scheduler.pick_subject(plans, today)
+    else:
+        chosen = next((p for p in plans if p.subject_id == subject_id), None)
+        if chosen is None:
+            raise NotFound("You're not enrolled in that subject.")
+        if scheduler.next_topic(chosen) is None:
+            raise ValueError("That subject has no topic ready right now. Its questions are still being prepared.")
+    plan: dict = {"day": today.isoformat(), "card": None, "questions": [], "past_question": None, "notes": [],
+                  "behind": None}
 
+    for p in plans:
+        waiting = scheduler.skipped_topics(p)
+        if waiting and scheduler.next_topic(p) is not None:
+            name = s.get(Subject, p.subject_id).name
+            plan["notes"].append(f"{len(waiting)} {name} topic{'s are' if len(waiting) > 1 else ' is'} still being "
+                                 f"checked by your faculty, so we moved on. {'They' if len(waiting) > 1 else 'It'}'ll "
+                                 f"come back when ready.")
     if chosen:
         topic = s.get(Topic, scheduler.next_topic(chosen))
         subject = s.get(Subject, chosen.subject_id)
-        band = _band(s, student.id, subject.id)
-        plan["card"] = {"topic_id": topic.id, "subject": subject.name, "title": topic.title or topic.source,
-                        "summary": topic.summary, "key_points": topic.key_points, "source": topic.source,
-                        "exam_weight": topic.exam_weight, "start_simple": band == "struggling"}
-        available = s.execute(select(Question.id, Question.level)
-                              .where(Question.topic_id == topic.id, Question.status == "approved")).all()
-        new_qs = scheduler.pick_new_questions([(qid, level or "core") for qid, level in available], band)
-        plan["questions"] += [{"id": qid, "kind": "new"} for qid in new_qs]
-        past = s.scalar(select(PastQuestion).where(PastQuestion.topic_id == topic.id)
-                        .order_by(PastQuestion.year.desc().nulls_last(), PastQuestion.id))
-        if past:
-            plan["past_question"] = {"text": past.text, "year": past.year, "marks": past.marks}
-        s.add(TopicProgress(student_id=student.id, topic_id=topic.id, learned_on=today))
-        if scheduler.is_behind(chosen, today):
-            plan["notes"].append(f"You're behind schedule in {subject.name}; a few extra sessions this week would help.")
-        if not new_qs:
-            plan["notes"].append("Questions for this topic are still waiting for faculty approval.")
+        band = _band(s, student, subject.id)
+        plan["card"] = _card(topic, subject, start_simple=band == "struggling")
+        plan["questions"] += [{"id": qid, "kind": "new"} for qid in _new_questions(s, topic, band)]
+        plan["past_question"] = _past_question(s, topic)
+        behind = scheduler.topics_behind(chosen, today)
+        if scheduler.is_behind(chosen, today) or behind >= 3:
+            plan["behind"] = {"subject": subject.name, "topics": behind}
+    elif any(t not in p.learned for p in plans for t in p.topic_ids if today <= p.exam_date):
+        plan["notes"].append("Your next topics are waiting for faculty approval, so today is reviews only.")
 
     k = scheduler.REVIEWS_WITH_NEW_TOPIC if chosen else scheduler.REVIEWS_REVISION_ONLY
     due = [scheduler.DueReview(r.question_id, r.due_on, r.box)
@@ -418,9 +877,41 @@ def _build_plan(s, student: Student, today: date) -> dict:
                               .where(Review.student_id == student.id, Review.due_on <= today,
                                      Question.status == "approved"))]
     plan["questions"] += [{"id": qid, "kind": "review"} for qid in scheduler.select_reviews(due, today, k)]
-    if not chosen and not plan["questions"]:
+    if not chosen and not plan["questions"] and not plan["notes"]:
         plan["notes"].append("Nothing due today. You're on track!")
     return plan
+
+
+def _hydrate(s, student: Student, plan: dict, today: date) -> dict:
+    """A stored plan as the student sees it: questions without answers, the simple layer, the
+    saved outline, and how long it should take."""
+    answered = set(s.scalars(select(Review.question_id).where(Review.student_id == student.id,
+                                                              Review.last_answered_on == today)))
+    questions = []
+    for item in plan["questions"]:
+        q = s.get(Question, item["id"])
+        if q is None or q.kind != "written":
+            continue
+        questions.append({**_question_view(q, q.topic), "kind": item["kind"], "answered": q.id in answered})
+    card = plan.get("card")
+    if card:
+        topic = s.get(Topic, card["topic_id"])
+        card = {"start_simple": False, **card, "simple": _simple_layer(topic) if topic else None}
+    past = plan.get("past_question")
+    if past and past.get("id"):
+        saved = s.scalar(select(PastAnswer.text).where(PastAnswer.student_id == student.id,
+                                                       PastAnswer.past_question_id == past["id"]))
+        past = {**past, "outline": saved or ""}
+    open_qs = [q for q in questions if not q["answered"]]
+    minutes = scheduler.estimate_minutes(bool(card), [q["marks"] for q in open_qs], bool(past))
+    return {**plan, "card": card, "questions": questions, "past_question": past, "minutes": minutes,
+            "behind": plan.get("behind")}
+
+
+def _has_retired(s, plan: dict) -> bool:
+    ids = [i["id"] for i in plan.get("questions", [])]
+    return bool(ids) and bool(s.scalar(select(func.count()).select_from(Question).where(
+        Question.id.in_(ids), Question.kind != "written")))
 
 
 def today_session(student_code: str, today: date | None = None) -> dict:
@@ -430,104 +921,349 @@ def today_session(student_code: str, today: date | None = None) -> dict:
     with db.session() as s:
         existing = s.scalar(select(DailySession).where(DailySession.student_id == student.id,
                                                        DailySession.day == today))
+        if existing is not None and not existing.completed and _has_retired(s, existing.plan):
+            existing.plan = _build_plan(s, student, today)    # planned before multiple choice was retired
+            s.commit()
         if existing is None:
             existing = DailySession(student_id=student.id, day=today, plan=_build_plan(s, student, today))
             s.add(existing)
             s.commit()
-        plan = dict(existing.plan)
-        answered = set(s.scalars(select(Review.question_id).where(Review.student_id == student.id,
-                                                                  Review.last_answered_on == today)))
-        questions = []
-        for item in plan["questions"]:
-            q = s.get(Question, item["id"])
-            if q is None:
-                continue
-            questions.append({**_question_view(q, q.topic), "kind": item["kind"], "answered": q.id in answered})
-        if plan.get("card"):
-            topic = s.get(Topic, plan["card"]["topic_id"])
-            plan["card"] = {"start_simple": False, **plan["card"], "simple": _simple_layer(topic) if topic else None}
-        return {**plan, "questions": questions, "completed": existing.completed, "student": student.name}
+        view = _hydrate(s, student, dict(existing.plan), today)
+        return {**view, "completed": existing.completed, "student": student.name}
 
 
-def submit_answer(student_code: str, question_id: int, chosen_index: int, today: date | None = None) -> dict:
-    """Record an answer, update spaced repetition, and return the correct answer with its evidence."""
+def choose_subject(student_code: str, subject_code: str, today: date | None = None) -> dict:
+    """
+    The student picks today's subject instead of the scheduler. Only before today's session is
+    started (nothing answered yet); after that, more study goes through extra_practice.
+    """
+    today = today or config.local_today()
+    student = get_student(student_code)
+    subject = get_subject(subject_code)
+    with db.session() as s:
+        session = s.scalar(select(DailySession).where(DailySession.student_id == student.id, DailySession.day == today))
+        if session is not None:
+            ids = [i["id"] for i in session.plan["questions"]]
+            started = session.completed or s.scalar(select(func.count()).select_from(Review).where(
+                Review.student_id == student.id, Review.question_id.in_(ids or [-1]), Review.last_answered_on == today))
+            if started:
+                raise ValueError("You've already started today's session. Pick a subject under \"Do more\" instead.")
+            if (session.plan.get("card") or {}).get("subject") == subject.name:
+                return today_session(student_code, today)
+        plan = _build_plan(s, student, today, subject_id=subject.id) | {"chosen_by_student": True}
+        if session is None:
+            s.add(DailySession(student_id=student.id, day=today, plan=plan))
+        else:
+            session.plan = plan
+        s.commit()
+    return today_session(student_code, today)
+
+
+def test_out(student_code: str, today: date | None = None) -> dict:
+    """
+    "I know this, test me": swap today's new questions for harder ones (core and exam level) and
+    skip the card. Only before any of them is answered; if they get them right, the topic is learned.
+    """
+    today = today or config.local_today()
+    student = get_student(student_code)
+    with db.session() as s:
+        session = s.scalar(select(DailySession).where(DailySession.student_id == student.id, DailySession.day == today))
+        if session is None or not session.plan.get("card"):
+            raise ValueError("There's no new topic today.")
+        plan = dict(session.plan)
+        new_ids = [i["id"] for i in plan["questions"] if i["kind"] == "new"]
+        if s.scalar(select(func.count()).select_from(Review).where(
+                Review.student_id == student.id, Review.question_id.in_(new_ids or [-1]),
+                Review.last_answered_on == today)):
+            raise ValueError("You've already started these questions.")
+        topic = s.get(Topic, plan["card"]["topic_id"])
+        harder = _new_questions(s, topic, "confident")
+        plan["questions"] = [{"id": qid, "kind": "new"} for qid in harder] + \
+                            [i for i in plan["questions"] if i["kind"] != "new"]
+        plan["tested_out"] = True
+        session.plan = plan
+        s.commit()
+    return today_session(student_code, today)
+
+
+def extra_practice(student_code: str, kind: str, today: date | None = None, subject_code: str | None = None) -> dict:
+    """
+    More than ten minutes, on the student's terms:
+      "topic"     the next topic now (a card and its questions), up to MAX_EXTRA_TOPICS a day
+      "mistakes"  up to 5 questions they got wrong before, weakest first
+    Answers count like any other (spaced repetition, progress); today's session is unchanged.
+    """
+    today = today or config.local_today()
+    student = get_student(student_code)
+    with db.session() as s:
+        if kind == "mistakes":
+            rows = s.execute(
+                select(Question, Topic).join(Review, Review.question_id == Question.id).join(Topic)
+                .where(Review.student_id == student.id, Question.status == "approved",
+                       Review.correct < Review.attempts,
+                       (Review.last_answered_on.is_(None)) | (Review.last_answered_on != today))
+                .order_by(Review.box, (Review.attempts - Review.correct).desc(), Question.id).limit(5)).all()
+            return {"kind": "mistakes", "card": None,
+                    "questions": [{**_question_view(q, t), "kind": "review", "answered": False} for q, t in rows]}
+        if kind != "topic":
+            raise ValueError("kind must be topic or mistakes")
+        session = s.scalar(select(DailySession).where(DailySession.student_id == student.id, DailySession.day == today))
+        todays = (session.plan.get("card") or {}).get("topic_id") if session else None
+        extra_today = s.scalar(select(func.count()).select_from(TopicProgress).where(
+            TopicProgress.student_id == student.id, TopicProgress.learned_on == today,
+            TopicProgress.topic_id != (todays or -1)))
+        if extra_today >= scheduler.MAX_EXTRA_TOPICS:
+            raise ValueError("That's plenty of new topics for one day: they stick better spread out. "
+                             "Try \"Rewrite my weak answers\", or come back tomorrow.")
+        plans = _subject_plans(s, student)
+        if subject_code:
+            wanted = get_subject(subject_code).id
+            plans = [p for p in plans if p.subject_id == wanted]
+            if not plans:
+                raise NotFound("You're not enrolled in that subject.")
+        for p in plans:
+            if todays:
+                p.learned = p.learned | {todays}
+        chosen = scheduler.pick_extra(plans, today)
+        if chosen is None:
+            if any(t not in p.learned for p in plans for t in p.topic_ids):
+                raise NotFound("The next topics are still being checked by your faculty. "
+                               "Try \"Rewrite my weak answers\" for now.")
+            raise NotFound("You've done every topic. Nice! Rewrite your weak answers to keep them fresh.")
+        topic = s.get(Topic, scheduler.next_topic(chosen))
+        subject = s.get(Subject, chosen.subject_id)
+        band = _band(s, student, subject.id)
+        qs = [s.get(Question, qid) for qid in _new_questions(s, topic, band)]
+        return {"kind": "topic",
+                "card": _card(topic, subject, start_simple=band == "struggling") | {"simple": _simple_layer(topic)},
+                "questions": [{**_question_view(q, topic), "kind": "new", "answered": False} for q in qs]}
+
+
+def save_outline(student_code: str, past_question_id: int, text: str) -> dict:
+    """Keep the student's outline for a past exam question, and return what to compare it with:
+    the key points of the topic it was matched to."""
+    student = get_student(student_code)
+    with db.session() as s:
+        past = s.get(PastQuestion, past_question_id)
+        if past is None:
+            raise NotFound(f"No past question {past_question_id}")
+        row = s.scalar(select(PastAnswer).where(PastAnswer.student_id == student.id,
+                                                PastAnswer.past_question_id == past.id))
+        if row is None:
+            row = PastAnswer(student_id=student.id, past_question_id=past.id, text="")
+            s.add(row)
+        row.text = text.strip()[:5000]
+        from daily10.db import _now
+        row.updated_at = _now()
+        topic = past.topic
+        s.commit()
+        return {"saved": True, "topic": (topic.title or topic.source) if topic else None,
+                "key_points": topic.key_points if topic else [], "summary": topic.summary if topic else "",
+                "model_answer": past.model_answer if past.answer_status == "approved" else None,
+                **_answer_meta(past.marks)}
+
+
+def _class_accuracy(s, question_id: int) -> tuple[int, int]:
+    attempts, correct = s.execute(select(func.coalesce(func.sum(Review.attempts), 0),
+                                         func.coalesce(func.sum(Review.correct), 0))
+                                  .where(Review.question_id == question_id)).one()
+    return int(attempts), int(correct)
+
+
+def submit_answer(student_code: str, question_id: int, text: str | None = None, today: date | None = None,
+                  retry: bool = False, llm=None, covered: list[int] | None = None, partly: list[int] | None = None,
+                  source: str = "typed") -> dict:
+    """
+    Mark a written answer and update spaced repetition.
+
+    With `text`, the answer is marked point by point against the question's scheme by `llm`
+    (see grade.py). If the model can't be used, nothing is recorded and the reply says
+    {"needs_self_mark": true} with the scheme, so the student ticks what their answer covered and
+    sends `covered` (and `partly`) instead. Scoring at least grade.PASS_SHARE of the marks counts
+    as knowing it: the question moves up a Leitner box; below that it comes back tomorrow.
+
+    retry=True is the rewrite after seeing the scheme: it's marked and kept, but doesn't move the
+    box, since writing it a minute after reading the answer isn't recall.
+    """
     today = today or config.local_today()
     student = get_student(student_code)
     with db.session() as s:
         q = s.get(Question, question_id)
-        if q is None:
+        if q is None or q.kind != "written":
             raise NotFound(f"No question {question_id}")
-        correct = chosen_index == q.answer_index
+        rubric = q.rubric or []
+        text = (text or "").strip()
+        if covered is not None or partly is not None:
+            result = grade.self_mark(rubric, q.marks, covered or [], partly)
+            source = "self"
+        else:
+            try:
+                result = grade.grade(q.prompt, q.marks, rubric, text, llm)
+            except grade.GradingUnavailable as e:
+                log.warning(f"Marking unavailable, asking the student to self-mark: {e}")
+                return {"needs_self_mark": True, "rubric": rubric, "model_answer": q.model_answer, "marks": q.marks,
+                        "tip": q.explanation}
+        passed = result["passed"]
+        class_attempts, class_correct = _class_accuracy(s, q.id)
+        often_missed = class_attempts >= OFTEN_MISSED_MIN and class_correct / class_attempts < OFTEN_MISSED_BELOW
+        s.add(AnswerLog(student_id=student.id, question_id=q.id, subject_id=q.topic.subject_id,
+                        correct=passed, score=result["share"], retry=retry, day=today))
+        s.add(WrittenAnswer(student_id=student.id, question_id=q.id, day=today, text=text[:grade.MAX_ANSWER_CHARS],
+                            source=source, marks=q.marks, scored=result["scored"], result=result, retry=retry))
         review = s.scalar(select(Review).where(Review.student_id == student.id, Review.question_id == q.id))
-        if review is None:
-            review = Review(student_id=student.id, question_id=q.id, box=0, due_on=today, attempts=0, correct=0)
-            s.add(review)
-        review.box, review.due_on = scheduler.leitner_update(review.box, correct, today)
-        review.attempts += 1
-        review.correct += int(correct)
-        review.last_answered_on = today
+        fixed, before = False, None
+        if review is not None:
+            before = s.scalar(select(WrittenAnswer.scored).where(
+                WrittenAnswer.student_id == student.id, WrittenAnswer.question_id == q.id, WrittenAnswer.retry.is_(False))
+                .order_by(WrittenAnswer.id.desc()).limit(1))
+        if not retry:
+            if review is None:
+                review = Review(student_id=student.id, question_id=q.id, box=0, due_on=today, attempts=0, correct=0)
+                s.add(review)
+            fixed = passed and review.attempts > review.correct and review.box == 0
+            review.box, review.due_on = scheduler.leitner_update(review.box, passed, today)
+            review.attempts += 1
+            review.correct += int(passed)
+            review.last_answered_on = today
+            if not s.scalar(select(TopicProgress).where(TopicProgress.student_id == student.id,
+                                                        TopicProgress.topic_id == q.topic_id)):
+                s.add(TopicProgress(student_id=student.id, topic_id=q.topic_id, learned_on=today))
 
         session = s.scalar(select(DailySession).where(DailySession.student_id == student.id, DailySession.day == today))
-        if session:
+        if session and not retry:
             planned = {item["id"] for item in session.plan["questions"]}
             s.flush()
             done = set(s.scalars(select(Review.question_id).where(Review.student_id == student.id,
                                                                   Review.last_answered_on == today)))
             session.completed = planned <= done
         help_ = None
-        layer = None if correct else _simple_layer(q.topic)
+        layer = None if passed else _simple_layer(q.topic)
         if layer:
-            text = " ".join([q.prompt, *q.options, q.explanation])
             help_ = {"explanation": layer["explanation"], "analogy": layer["analogy"],
-                     "glossary": _terms_in(layer["glossary"], text)}
+                     "glossary": _terms_in(layer["glossary"], " ".join([q.prompt, q.model_answer]))}
         s.commit()
-        return {"correct": correct, "answer_index": q.answer_index, "explanation": q.explanation,
-                "evidence": q.evidence, "next_review": review.due_on.isoformat(),
-                "session_completed": bool(session and session.completed), "simple": help_}
+        return {**result, "correct": passed, "model_answer": q.model_answer, "tip": q.explanation,
+                "evidence": q.evidence, "next_review": review.due_on.isoformat() if review else None,
+                "session_completed": bool(session and session.completed), "simple": help_,
+                "fixed": fixed, "often_missed": often_missed, "retry": retry, "source": source,
+                "previous_scored": before}
+
+
+def answer_from_photo(student_code: str, question_id: int, image: bytes, today: date | None = None,
+                      retry: bool = False, llm=None) -> dict:
+    """A photo of a handwritten answer: transcribe it (vision model), then mark the text."""
+    from daily10 import vision
+
+    text = vision.transcribe_answer(image)
+    if not text.strip():
+        raise ValueError("Couldn't read any writing in that photo. Try again in good light, the page filling the frame.")
+    return {**submit_answer(student_code, question_id, text, today, retry, llm, source="photo"), "transcript": text}
+
+
+def last_answer(student_code: str, question_id: int) -> dict | None:
+    """The student's most recent written answer to a question (to compare with on a review)."""
+    student = get_student(student_code)
+    with db.session() as s:
+        w = s.scalar(select(WrittenAnswer).where(WrittenAnswer.student_id == student.id,
+                                                 WrittenAnswer.question_id == question_id)
+                     .order_by(WrittenAnswer.id.desc()).limit(1))
+        return {"text": w.text, "scored": w.scored, "marks": w.marks, "day": w.day.isoformat(),
+                "missed": w.result.get("missed", [])} if w else None
+
+
+def _active_days(s, student_id: int) -> set[date]:
+    """Days with at least one answer, plus completed sessions from before answers were logged."""
+    days = set(s.scalars(select(AnswerLog.day).where(AnswerLog.student_id == student_id,
+                                                     AnswerLog.retry.is_(False)).distinct()))
+    return days | set(s.scalars(select(DailySession.day).where(DailySession.student_id == student_id,
+                                                               DailySession.completed.is_(True))))
+
+
+PACE_SLACK = 0.1   # within 10% of the straight-line pace still counts as on track
+
+
+def _pace(e: Enrollment, coverage: float, today: date) -> str:
+    """Ahead / on track / behind, against covering the syllabus evenly between enrolling and the exam."""
+    if e.exam_date <= today or coverage >= 1:
+        return "done" if coverage >= 1 else "exam_passed"
+    span = (e.exam_date - e.start_date).days
+    expected = min(max((today - e.start_date).days / span, 0.0), 1.0) if span > 0 else 1.0
+    if coverage >= expected + PACE_SLACK:
+        return "ahead"
+    return "on_track" if coverage >= expected - PACE_SLACK else "behind"
 
 
 def progress(student_code: str, today: date | None = None) -> dict:
-    """Coverage per subject, streak, and weakest topics."""
+    """Coverage per subject, streak, and the topics to practise."""
     today = today or config.local_today()
     student = get_student(student_code)
     with db.session() as s:
         learned = set(s.scalars(select(TopicProgress.topic_id).where(TopicProgress.student_id == student.id)))
+        ready = set(s.scalars(select(Question.topic_id).where(Question.status == "approved")))
+        # Share of the marks, averaged (answers from before written questions count 1 if right, else 0).
+        share = func.coalesce(AnswerLog.score, case((AnswerLog.correct, 1.0), else_=0.0))
+        per_subject = {sid: (n, avg, last) for sid, n, avg, last in s.execute(
+            select(AnswerLog.subject_id, func.count(), func.avg(share), func.max(AnswerLog.day))
+            .where(AnswerLog.student_id == student.id, AnswerLog.retry.is_(False))
+            .group_by(AnswerLog.subject_id))}
         subjects = []
         for e in s.scalars(select(Enrollment).where(Enrollment.student_id == student.id)):
             topic_ids = list(s.scalars(select(Topic.id).where(Topic.subject_id == e.subject_id)))
             covered = len([t for t in topic_ids if t in learned])
+            coverage = round(covered / len(topic_ids), 3) if topic_ids else 0.0
+            answered, avg, last = per_subject.get(e.subject_id, (0, None, None))
             subjects.append({"subject": e.subject.name, "code": e.subject.code, "exam_date": e.exam_date.isoformat(),
-                             "topics": len(topic_ids), "covered": covered,
-                             "coverage": round(covered / len(topic_ids), 3) if topic_ids else 0.0,
-                             "days_to_exam": (e.exam_date - today).days})
-        # Streak: consecutive completed days ending today (or yesterday, if today isn't done yet).
-        done_days = set(s.scalars(select(DailySession.day).where(DailySession.student_id == student.id,
-                                                                 DailySession.completed.is_(True))))
-        day = today if today in done_days else today - timedelta(days=1)
-        streak = 0
-        while day in done_days:
-            streak += 1
-            day -= timedelta(days=1)
-        attempts, correct = s.execute(select(func.coalesce(func.sum(Review.attempts), 0),
-                                             func.coalesce(func.sum(Review.correct), 0))
-                                      .where(Review.student_id == student.id)).one()
+                             "topics": len(topic_ids), "covered": covered, "coverage": coverage,
+                             "days_to_exam": (e.exam_date - today).days,
+                             "accuracy": round(float(avg), 3) if answered else None,   # average share of marks
+                             "last_studied": last.isoformat() if last else None,
+                             "pace": _pace(e, coverage, today),
+                             # unlearned topics with approved questions: 0 means nothing can be studied yet
+                             "ready_topics": len([t for t in topic_ids if t not in learned and t in ready])})
+        active = _active_days(s, student.id)
+        streak = scheduler.streak(active, today)
+        week = sum((today - timedelta(days=i)) in active for i in range(7))
+        done_today = today in active
+        if done_today:
+            streak_state = "kept"          # today counts already
+        elif streak["days"] > 0:
+            streak_state = "at_risk"       # alive, but today isn't done yet
+        elif streak["best"] > 0:
+            streak_state = "broken"
+        else:
+            streak_state = "new"
+        attempts, avg_share = s.execute(select(func.count(), func.avg(share)).where(
+            AnswerLog.student_id == student.id, AnswerLog.retry.is_(False))).one()
         weak = s.execute(
-            select(Topic.title, Topic.source, func.sum(Review.attempts - Review.correct).label("misses"))
+            select(Topic.title, Topic.source, func.sum(Review.attempts - Review.correct).label("misses"),
+                   func.sum(Review.attempts), func.sum(Review.correct))
             .select_from(Review).join(Question).join(Topic)
             .where(Review.student_id == student.id)
             .group_by(Topic.id).having(func.sum(Review.attempts - Review.correct) > 0)
             .order_by(func.sum(Review.attempts - Review.correct).desc()).limit(3)
         ).all()
-        return {"student": student.name, "subjects": subjects, "streak_days": streak,
-                "accuracy": round(correct / attempts, 3) if attempts else None, "answers": attempts,
-                "weak_topics": [{"topic": t or src, "misses": m} for t, src, m in weak]}
+        to_practise = s.scalar(select(func.count()).select_from(Review).join(Question).where(
+            Review.student_id == student.id, Question.status == "approved", Review.correct < Review.attempts,
+            (Review.last_answered_on.is_(None)) | (Review.last_answered_on != today)))
+        fixed = s.scalar(select(func.count()).select_from(Review).where(
+            Review.student_id == student.id, Review.correct < Review.attempts, Review.box >= 2))
+        return {"student": student.name, "subjects": subjects, "streak_days": streak["days"],
+                "streak_freezes": streak["freezes"], "best_streak": streak["best"], "froze_on": streak["froze"],
+                "active_this_week": week, "welcome_back": streak["days"] == 0 and streak["best"] > 0,
+                "done_today": done_today, "streak_state": streak_state,
+                "last_7_days": [{"day": d.isoformat(), "active": d in active, "froze": d.isoformat() in streak["froze"]}
+                                for d in (today - timedelta(days=i) for i in range(6, -1, -1))],
+                "accuracy": round(float(avg_share), 3) if attempts else None, "answers": attempts,
+                "weak_topics": [{"topic": t or src, "misses": m, "accuracy": round(c / a, 3) if a else None}
+                                for t, src, m, a, c in weak],
+                "mistakes_to_practise": to_practise, "mistakes_fixed": fixed}
 
 
 def students_to_notify(now_hhmm: str, today: date) -> list[Student]:
-    """Students with Telegram linked whose reminder time has passed today and who weren't reminded yet."""
+    """Students with reminder emails on whose reminder time has passed today and who weren't reminded yet."""
     with db.session() as s:
         return list(s.scalars(select(Student).where(
-            Student.telegram_chat_id.is_not(None),
+            Student.email.is_not(None), Student.email_reminders.isnot(False),
             Student.notify_time <= now_hhmm,
             (Student.last_notified_on.is_(None)) | (Student.last_notified_on < today),
         )))
@@ -545,22 +1281,31 @@ def preview_today(student_code: str, today: date | None = None) -> dict:
     today = today or config.local_today()
     student = get_student(student_code)
     with db.session() as s:
+        active = _active_days(s, student.id)
+        last = max((d for d in active if d < today), default=None)
+        away = (today - last).days if last else None
         existing = s.scalar(select(DailySession).where(DailySession.student_id == student.id, DailySession.day == today))
         if existing:
             card = existing.plan.get("card") or {}
-            return {"subject": card.get("subject"), "topic": card.get("title"), "completed": existing.completed,
-                    "reviews": sum(q["kind"] == "review" for q in existing.plan["questions"])}
-        chosen = scheduler.pick_subject(_subject_plans(s, student), today)
+            reviews = sum(q["kind"] == "review" for q in existing.plan["questions"])
+            topic = s.get(Topic, card["topic_id"]) if card.get("topic_id") else None
+            marks = [m for m in s.scalars(select(Question.marks).where(
+                Question.id.in_([q["id"] for q in existing.plan["questions"]] or [-1]), Question.kind == "written"))]
+            return {"subject": card.get("subject"), "subject_code": topic.subject.code if topic else None,
+                    "topic": card.get("title"), "completed": existing.completed,
+                    "reviews": reviews, "days_away": away,
+                    "minutes": scheduler.estimate_minutes(bool(card), marks, bool(existing.plan.get("past_question")))}
+        plans = _subject_plans(s, student)
+        chosen = scheduler.pick_subject(plans, today)
         topic = s.get(Topic, scheduler.next_topic(chosen)) if chosen else None
-        due = s.scalar(select(func.count()).select_from(Review).where(Review.student_id == student.id,
-                                                                      Review.due_on <= today))
+        due = s.scalar(select(func.count()).select_from(Review).join(Question).where(
+            Review.student_id == student.id, Review.due_on <= today, Question.status == "approved"))
+        reviews = min(due, scheduler.REVIEWS_WITH_NEW_TOPIC if topic else scheduler.REVIEWS_REVISION_ONLY)
         return {"subject": s.get(Subject, chosen.subject_id).name if chosen else None,
-                "topic": (topic.title or topic.source) if topic else None, "completed": False, "reviews": due}
-
-
-def student_by_chat(chat_id: str) -> Student | None:
-    with db.session() as s:
-        return s.scalar(select(Student).where(Student.telegram_chat_id == chat_id))
+                "subject_code": s.get(Subject, chosen.subject_id).code if chosen else None,
+                "topic": (topic.title or topic.source) if topic else None, "completed": False, "reviews": reviews,
+                "days_away": away,
+                "minutes": scheduler.estimate_minutes(bool(topic), [2] * reviews + ([2, 5] if topic else []), False)}
 
 
 def list_subjects() -> list[dict]:
@@ -568,36 +1313,40 @@ def list_subjects() -> list[dict]:
         rows = s.execute(select(Subject, func.count(Topic.id)).outerjoin(Topic).group_by(Subject.id)
                          .order_by(Subject.semester, Subject.code)).all()
         return [{"code": sub.code, "name": sub.name, "department": sub.department, "semester": sub.semester,
-                 "topics": n} for sub, n in rows]
+                 "topics": n, "exam_date": sub.exam_date.isoformat() if sub.exam_date else None,
+                 "created_by": sub.created_by} for sub, n in rows]
 
 
 def student_profile(student_code: str) -> dict:
     student = get_student(student_code)
     with db.session() as s:
-        enrolled = [{"code": e.subject.code, "name": e.subject.name, "exam_date": e.exam_date.isoformat()}
+        enrolled = [{"code": e.subject.code, "name": e.subject.name, "exam_date": e.exam_date.isoformat(),
+                     "exam_set_by_faculty": e.subject.exam_date is not None}
                     for e in s.scalars(select(Enrollment).where(Enrollment.student_id == student.id))]
     return {"name": student.name, "email": student.email, "notify_time": student.notify_time,
-            "telegram_linked": bool(student.telegram_chat_id), "subjects": enrolled,
+            "explain_style": student.explain_style or "",
+            "email_reminders": student.email_reminders is not False, "subjects": enrolled,
             "needs_profile": not (student.name or "").strip()}
 
 
 def check_questions(subject_code: str, llm, recheck: bool = False) -> dict:
     """
-    Run the independent AI check on draft questions. Failing ones stay drafts, marked
-    "AI check flagged: <reason>" so faculty review them first; passing ones are marked passed.
-    Faculty still approve every question: the check sets review priority, it doesn't approve.
+    Run the independent AI check on written questions (drafts, and live ones not checked yet).
+    Passing ones are marked passed. A flagged LIVE question is taken out of sessions (back to
+    draft) until someone looks, so a doubtful marking scheme never reaches students unattended.
     """
     from daily10 import quality
 
     subject = get_subject(subject_code)
-    stats = {"checked": 0, "passed": 0, "flagged": 0, "errors": 0}
+    stats = {"checked": 0, "passed": 0, "flagged": 0, "pulled": 0, "errors": 0}
     with db.session() as s:
         rows = s.execute(select(Question, Topic).join(Topic)
-                         .where(Topic.subject_id == subject.id, Question.status == "draft")).all()
+                         .where(Topic.subject_id == subject.id, Question.kind == "written",
+                                Question.status.in_(("draft", "approved")))).all()
         for q, topic in rows:
             if not recheck and q.status_reason.startswith((quality.PASSED, quality.FLAGGED)):
                 continue
-            item = {"id": q.id, "notes": topic.text, "prompt": q.prompt, "options": q.options, "answer_index": q.answer_index}
+            item = {"id": q.id, "notes": topic.text, "prompt": q.prompt, "marks": q.marks, "rubric": q.rubric}
             verdict = quality.judge([item], llm)[q.id]
             stats["checked"] += 1
             if "error" in verdict:
@@ -605,6 +1354,9 @@ def check_questions(subject_code: str, llm, recheck: bool = False) -> dict:
                 continue
             reason = quality.flag_reason(item, verdict)
             q.status_reason = f"{quality.FLAGGED}: {reason}" if reason else quality.PASSED
+            if reason and q.status == "approved":
+                q.status = "draft"
+                stats["pulled"] += 1
             stats["flagged" if reason else "passed"] += 1
             s.commit()
     return stats

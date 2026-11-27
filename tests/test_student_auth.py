@@ -1,4 +1,4 @@
-"""Student accounts (college email + password, reset links, device sessions), Telegram linking, deployment checks."""
+"""Student accounts (college email + password, reset links, device sessions), deployment checks."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -132,23 +132,9 @@ def test_change_password_needs_the_current_one():
     student_auth.login("asha@uvce.ac.in", "a-brand-new-password")
 
 
-def test_telegram_link_codes_are_single_use_and_expire():
-    _, student = student_auth.register("asha@uvce.ac.in", "a-good-password", "Asha")
-    link = student_auth.telegram_link_code(student.id)
-    assert student_auth.redeem_telegram_code(link).id == student.id
-    assert student_auth.redeem_telegram_code(link) is None
-
-    link = student_auth.telegram_link_code(student.id)
-    with db.session() as s:
-        s.execute(update(OneTimeCode).values(expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)))
-        s.commit()
-    assert student_auth.redeem_telegram_code(link) is None
-
-
-def test_api_sign_up_log_in_errors_and_telegram_link(monkeypatch):
+def test_api_sign_up_log_in_errors_and_reminder_switch(monkeypatch):
     from daily10 import main
 
-    monkeypatch.setenv("TELEGRAM_BOT_USERNAME", "@daily10_bot")
     client = TestClient(main.app)
     body = {"name": "Asha", "email": "asha@uvce.ac.in", "password": "a-good-password"}
     assert client.post("/study/students/auth/register", json=body | {"email": "x@gmail.com"}).status_code == 403
@@ -159,8 +145,9 @@ def test_api_sign_up_log_in_errors_and_telegram_link(monkeypatch):
     assert client.post("/study/students/auth/login", json={"email": "asha@uvce.ac.in", "password": "nope-nope"}).status_code == 401
     headers = {"Authorization": f"Bearer {ok['token']}"}
 
-    link = client.post("/study/students/me/telegram-link", headers=headers).json()
-    assert link["url"] == f"https://t.me/daily10_bot?start={link['code']}"
+    assert client.get("/study/students/me", headers=headers).json()["email_reminders"] is True
+    assert client.patch("/study/students/me", headers=headers, json={"email_reminders": False}).status_code == 200
+    assert client.get("/study/students/me", headers=headers).json()["email_reminders"] is False
 
     client.post("/study/students/auth/logout", headers=headers)
     assert client.get("/study/students/me", headers=headers).status_code == 401

@@ -120,3 +120,27 @@ def logout(token: str) -> None:
     with db.session() as s:
         s.execute(delete(FacultyToken).where(FacultyToken.token_hash == _token_hash(token)))
         s.commit()
+
+
+# --- Own account ---------------------------------------------------------------
+
+def _revoke(s, faculty_id: int, keep_hash: str | None = None) -> None:
+    stmt = delete(FacultyToken).where(FacultyToken.faculty_id == faculty_id)
+    if keep_hash:
+        stmt = stmt.where(FacultyToken.token_hash != keep_hash)
+    s.execute(stmt)
+
+
+def change_password(faculty_id: int, current: str, new: str, keep_token: str | None = None) -> None:
+    """Change one's own password; other devices are signed out."""
+    if len(new) < MIN_PASSWORD:
+        raise ValueError(f"Password must be at least {MIN_PASSWORD} characters.")
+    with db.session() as s:
+        f = s.get(Faculty, faculty_id)
+        if f is None or not verify_password(current, f.password_hash):
+            raise AuthError("Your current password is wrong.")
+        if verify_password(new, f.password_hash):
+            raise ValueError("Choose a password different from the current one.")
+        f.password_hash = hash_password(new)
+        _revoke(s, f.id, _token_hash(keep_token) if keep_token else None)
+        s.commit()

@@ -15,6 +15,10 @@ FALLBACK_MODELS = [m.strip() for m in os.getenv("DAILY10_FALLBACK_MODELS", "open
 # A different model family judges question quality, so it isn't grading its own work.
 JUDGE_MODEL = os.getenv("DAILY10_JUDGE_MODEL", "qwen/qwen3.8-27b")
 
+# Reads photos, screenshots and scanned PDF pages (notes and past papers) into text.
+VISION_MODEL = os.getenv("DAILY10_VISION_MODEL", "qwen/qwen3.8-27b")
+MAX_SCANNED_PAGES = int(os.getenv("DAILY10_MAX_SCANNED_PAGES", "60"))
+
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1200"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "200"))
 
@@ -52,6 +56,12 @@ def app_origin() -> str:
 
     parts = urlsplit(app_url())
     return f"{parts.scheme}://{parts.netloc}"
+
+
+def auto_publish() -> bool:
+    """Generated questions, explanations and model answers that pass the automatic checks go
+    live without waiting for faculty (default on). Set STUDY_AUTO_PUBLISH=0 to require approval."""
+    return os.getenv("STUDY_AUTO_PUBLISH", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
 def is_production() -> bool:
