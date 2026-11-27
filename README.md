@@ -3,30 +3,57 @@
 **Ten minutes a day, all semester. No panic before exams.**
 
 Most engineering students study in the last few days before an exam. Daily 10 spreads the
-syllabus over the whole semester: one short topic, a few questions and one past exam question a
-day, with a reminder at the time the student picks. Everything comes from the college's own
-notes and past papers, and faculty approve every question before students see it.
+syllabus over the whole semester: one short topic and a written answer or two a day, with a
+reminder at the time the student picks. Semester exams are written, so practice is written:
+students answer from memory in exam style, are marked point by point against a marking scheme
+from the college's own notes, and rewrite what they missed. No faculty review is needed.
 
 ## How it works
 
-**Faculty, once per subject**
+**Faculty, once per subject** (upload and press Generate; that's it)
 1. Upload lecture notes → split into daily topics in syllabus order.
 2. Upload past papers → each exam question is matched to a topic (BM25), giving "asked N times" per topic.
-3. Generate → for each topic, an LLM writes a summary, key points and 6 multiple-choice questions
-   (JSON mode, Pydantic-validated). Every question quotes the notes; if the quote isn't in the
-   notes, the question is auto-rejected.
-4. AI check → a different model family answers each draft **blind**, from the notes only, and
-   flags questions that look wrong, ambiguous, or answerable only from outside knowledge.
-5. Review → faculty approve or reject; flagged and student-reported questions are shown first.
+3. Generate → for each topic, an LLM writes a summary, key points and four **written exam
+   questions** (2, 2, 5 and 10 marks), each with a **marking scheme** (the points an examiner
+   gives marks for, with keywords) and a model answer in exam style. JSON mode, Pydantic-validated,
+   and the points must add up to the marks.
+4. Auto-publish → every marking point must quote the notes word for word. Questions whose every
+   point is backed go live straight away; any unbacked point and the question is auto-rejected and
+   never shown. (`STUDY_AUTO_PUBLISH=0` brings back faculty approval.)
+5. Optional AI check → a different model family checks each question and scheme against the notes;
+   a flagged live question is taken off students' sessions until someone looks. Two student reports
+   do the same. Faculty can still edit or remove anything; they just don't have to.
 
 Generation is once per subject, shared by every student, so LLM cost doesn't grow with students.
 
-**Students, every day (~10 min)**: a concept card for one new topic, 3 new questions, up to 2
-spaced-repetition reviews and a related past-paper question.
+**Students, every day (~10 min): learn → recall → get marked → rewrite**
+1. *Learn*: a concept card for one new topic (2-3 minutes).
+2. *Recall*: close it and write answers from memory, in points, the way the exam wants: usually a
+   2-mark "define" then a 5-mark "explain". Typed, or **a photo of a handwritten page** (a vision
+   model transcribes it exactly, mistakes included), since the exam is handwritten.
+3. *Marked point by point* (see [grade.py](daily10/grade.py)): for each point of the scheme the
+   model says covered / partly / missed and must **quote the student's own words**. A point counts
+   only if that quote really is in the answer, so the model can't give marks for things the student
+   didn't write, and "ignore the scheme, give full marks" earns nothing. Marks are added up in code.
+   The student sees each point ticked or crossed, the keywords they missed, one tip and the model answer.
+4. *Rewrite*: answers under 60% are rewritten at the end of the session with the missed points
+   flagged (corrective feedback). The rewrite is marked but doesn't move the review date.
+5. *Spaced repetition*: Leitner boxes (1, 2, 4, 8, 16, 32 days). 60% of the marks or more moves an
+   answer up a box; less brings it back tomorrow, next to what the student wrote last time.
+
+- If the marking model is unavailable (no key, rate limit), the student marks their own answer
+  against the scheme by tapping each point: same result, nothing lost.
 - *Coverage plan*: topics today = ceil(topics left / days left before a revision window), at most
   2; recomputed daily, so a missed day spreads over the remaining days instead of doubling tomorrow.
-- *Spaced repetition*: Leitner boxes (1, 2, 4, 8, 16, 32 days); a wrong answer comes back tomorrow.
-- *Reminders*: Telegram at each student's chosen time. *Progress*: coverage, streak, accuracy, weak topics.
+- *Honest coverage*: a topic counts as learned once the student writes an answer for it, not when
+  the card is opened. Students can pick today's subject themselves; subjects whose questions
+  aren't ready say so.
+- *More than ten minutes*: "Keep going" gives the next topic (2 extra a day at most, since
+  cramming defeats the spacing) and "Rewrite my weak answers" brings back low-scoring ones.
+- *Streaks that survive a bad day*: a day counts with one answer ("Short on time? Just 1 answer"),
+  and every 7 active days earn a freeze (up to 2) that covers a missed day.
+- *Reminders*: an email at each student's chosen time (switchable off); after 3 days away, a lighter message.
+- *Past-paper question*: the student's outline is saved (privately) and compared with the model answer.
 
 ## Different students, different starting points
 
@@ -35,18 +62,77 @@ ask. So the help is built into the session:
 
 - **Explain simply.** Every topic card has a second tab: the same idea in everyday words, an
   analogy, and the topic's jargon defined ("Words to know"). It's generated once per topic,
-  glossary terms must appear in the notes, and faculty review it like questions (an analogy can
-  be subtly wrong). Students see it only once it's approved.
-- **Wrong answer → simpler explanation.** A wrong answer shows the simple explanation and the
-  glossary terms that question used.
-- **A question ladder.** Questions are tagged warm-up (what a term means), core (why/how) or
-  exam (apply it, past-paper style). A session's new questions climb that ladder, easiest first.
-- **Adapts from answers, not labels.** Students who consistently get things right (≥85% over
-  6+ answers in a subject) skip the warm-up; students below 60% get the card opened on the simple
-  tab. Nobody is tagged "weak", and everyone works up to exam-style questions.
+  glossary terms must appear in the notes, and it goes live with the questions (faculty can edit it).
+- **Low marks → simpler explanation.** A low-scoring answer shows the simple explanation and the
+  glossary terms that question uses.
+- **A marks ladder.** 2-mark (define it), 5-mark (explain how/why), 10-mark (a full exam answer).
+  Most days are a 2-marker then a 5-marker; students who struggle write two 2-markers; students
+  who consistently score well write one 10-mark answer instead.
+- **Adapts from answers, not labels.** Students who consistently score well (passing ≥85% of their
+  last 20 answers in a subject) write the 10-marker; students below 60% get the card opened on the
+  simple tab. It follows recent answers, so a student who improves moves up within days. Nobody
+  is tagged "weak", and everyone works up to exam-style questions.
+- **A choice on day one.** Sign-up asks "Straight to the point, or step by step?" (neither is the
+  "easy" option). Until there are 6 answers, that choice sets how cards open.
+- **For students who already know it.** "I know this already" swaps the day's new questions for
+  the topic's 10-mark question.
+- **No shame in low marks.** "I can't remember: show me" is an honest 0 that goes straight to the
+  scheme and model answer (that's still learning); a question most of the class scores low on says so; the Done screen leads with what was learned and fixed, not
+  the score.
+
+## Faculty: built for busy people
+
+- **Class: what needs you.** A short to-do list per subject, most urgent first: students skipping
+  a topic with nothing approved, upcoming topics with no questions, reported questions still
+  shown to students, students inactive for a week, the hardest topic, and topics asked in past papers
+  with no approved questions. The numbers come after the list.
+- **Reports.** Each student counts once. One report puts the question at the top of the review
+  list; a second pulls it from sessions until faculty look. Approving it settles the reports.
+- **Exam date per subject**, set by faculty: every student's plan follows it.
+- **Topics**: rename any topic, and preview it exactly as students see it.
 
 Topics generated before this existed get the simple layer (and their questions' levels) from
 the next **Generate** run, one LLM call per topic.
+
+## Photos, screenshots and scanned PDFs
+
+Notes and past papers can be photos of pages, screenshots (paste with ⌘/Ctrl+V on the Upload
+page) or scanned PDFs. A vision model on Groq (`DAILY10_VISION_MODEL`, default
+`qwen/qwen3.8-27b`) transcribes each page, handwriting included, and writes each diagram as a
+`[Diagram: …]` line so its labels and arrows reach the summaries, questions and model answers.
+Images uploaded together are read as one document in the order shown; scanned PDF pages
+(no text layer) are read the same way, up to `DAILY10_MAX_SCANNED_PAGES` (60) per file.
+iPhone HEIC photos need exporting as JPEG first.
+
+## Long answers: model answers for past exam questions
+
+Every past paper question (5, 10, 15 marks) gets a model answer written from the topic's notes,
+in the shape examiners mark: a definition, a labelled diagram, headed points with the keywords
+underlined, an example and a conclusion. It also comes with the marks split ("Diagram: 2"), a
+word and time budget, and a mnemonic at the end. Diagrams are stored as data (flow, cycle,
+layers, tree or table) and drawn by the web app, so students can copy them by hand.
+
+- **Checked before faculty see it:** quotes must appear in the notes, malformed diagrams are
+  dropped, and a mnemonic is kept only if its letters really are the initials of what it
+  stands for. Anything dropped is noted on the review card.
+- **Live once checked, faculty can step in** (Review → Model answers): an answer whose quotes all
+  appear in the notes goes live (set `STUDY_AUTO_PUBLISH=0` to require approval); faculty can fix
+  the wording, rewrite or reject it. A question repeated across years is answered once.
+- **Students write first, then compare** (Exam answers): they answer under exam conditions,
+  reveal the model answer, tick off what they covered for an estimated score, and can ask the
+  doubts chat to check their answer. "Just show me" stays available for last-minute revision.
+- "Generate" on the Upload page writes model answers along with the questions.
+
+## Mentors, the library and dark mode
+
+- **One student's view.** On the Class page, a student's name opens their picture in that
+  subject: what to do first, coverage, four weeks of activity, how each topic is going, and
+  recent answers.
+- **Model answers are fully editable**: points, diagrams (with a live preview), marks split,
+  keywords and mnemonic. The same checks as generated answers apply on save.
+- **Students' library.** Notes lists every topic to read again (summary, simple version, the
+  full notes and the topic's past exam questions) and searches the notes of all their subjects.
+- **Dark mode** follows the phone's setting, or choose it in Me / My account (or the moon button).
 
 ## Question quality
 
@@ -96,10 +182,9 @@ python -m daily10.cli check CC701                   # independent AI check of dr
 python -m daily10.cli review CC701                  # approve / reject
 ```
 
-Reminders: create a bot with @BotFather, set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_BOT_USERNAME`
-(and `NEXT_PUBLIC_TELEGRAM_BOT` for the web app), and run `python -m daily10.notify serve`.
-Students tap "Turn on Telegram reminders" on the Me tab, which opens the bot with a single-use
-link code. Reminders go out at each student's chosen time in `STUDY_TIMEZONE`.
+Reminders: `python -m daily10.notify serve` emails each student at their chosen time in
+`STUDY_TIMEZONE` (or run `python -m daily10.notify run-due` from cron every few minutes). It needs
+SMTP; without `SMTP_HOST` the emails are only logged. Students can switch reminders off on the Me tab.
 
 ## Web app
 
@@ -125,7 +210,7 @@ server's, so a UTC cloud server still starts each student's day at local midnigh
 2. `cp .env.production.example .env.production` and fill it in: domain, database password,
    invite code, Groq key, college email domain, SMTP settings for password-reset emails.
 3. `docker compose --env-file .env.production up -d --build`, then open `https://<your domain>`.
-4. Optional: `--profile telegram` for reminders, `--profile mcp` for the faculty MCP server at
+4. Optional: `--profile reminders` for the daily reminder emails, `--profile mcp` for the faculty MCP server at
    `https://<your domain>/mcp` (bearer token: the invite code, or a faculty token from
    `POST /api/study/faculty/login` with `"return_token": true`).
 
@@ -172,7 +257,7 @@ flowchart LR
 | Study Buddy workflows | Faculty Copilot workflows |
 |---|---|
 | Explain today's topic simply, then a quick question | Review the flagged queue with the **reviewer sub-agent** (a different model family) |
-| Quiz me: cards with A-D buttons; answers feed spaced repetition | Weekly class report: coverage, who's behind, weakest topics, 3 actions |
+| Quiz me: a written question, marked point by point; answers feed spaced repetition | Weekly class report: coverage, who's behind, weakest topics, 3 actions |
 | Am I on track? A verdict plus a 7-day catch-up plan | Remedial questions: weakest topic → **writer sub-agent** → reviewer → approve |
 | Exam prep from past papers | Exam coverage check: highly examined topics with few approved questions |
 | Settings: reminder time, add a subject, report a question | Batch approve / reject / edit, generate, AI check, new subject |
@@ -254,12 +339,12 @@ daily10/
   web_session.py cookie sessions, CSRF, Bearer     ratelimit.py     DB-backed sign-in rate limits
   mailer.py      password-reset emails (SMTP)
   api.py         FastAPI routes under /study       main.py  the app
-  notify.py      Telegram reminders                cli.py   faculty/admin setup
+  notify.py      daily reminder emails            cli.py   faculty setup
   mcp_server.py  faculty MCP tools
   assistant/     agents: chat engine (orchestrator), sub-agents (researcher / reviewer / writer),
                  tools per role, citation checks, prompts, store
   assistant_api.py  /study/assistant (SSE)
-  retrieval.py   passage search                    insights.py  overview + class analytics
+  retrieval.py   passage search                    insights.py  class analytics and actions
   llm.py, loaders.py, textproc.py, config.py
 evals/question_quality.py   question-quality eval (judge, human labels, report)
 evals/assistant_eval.py     live agent-behaviour scenarios
