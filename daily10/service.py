@@ -101,6 +101,62 @@ def is_enrolled(student_code: str, subject_code: str) -> bool:
                                                     Enrollment.subject_id == subject.id)) is not None
 
 
+def set_question_marks(subject_code: str, marks: list[int]) -> dict:
+    """The marks this course's questions are set for, e.g. [6, 8, 10]. Applies to questions
+    generated from now on; existing ones keep their marks (regenerate a topic to change them)."""
+    clean = sorted({int(m) for m in marks})
+    if not 2 <= len(clean) <= 4 or not all(1 <= m <= 20 for m in clean):
+        raise ValueError("Give 2 to 4 different marks between 1 and 20, e.g. 6, 8, 10.")
+    subject = get_subject(subject_code)
+    with db.session() as s:
+        sub = s.get(Subject, subject.id)
+        sub.question_marks = clean
+        s.commit()
+    return {"code": subject.code, "question_marks": clean}
+
+
+def add_syllabus(subject_code: str, text: str, llm, replace: bool = False) -> dict:
+    """
+    Read a syllabus into daily topics, one per syllabus item, unit by unit (one LLM call). The
+    topics have no notes yet: generate_questions writes them (marked as written by AI). With
+    replace=True, the course's current topics are removed first, which is allowed only while no
+    student has practised any of them.
+    """
+    syllabus = generate.read_syllabus(text, llm)
+    subject = get_subject(subject_code)
+    with db.session() as s:
+        existing = s.scalars(select(Topic).where(Topic.subject_id == subject.id)).all()
+        if replace and existing:
+            ids = [t.id for t in existing]
+            if s.scalar(select(func.count()).select_from(TopicProgress).where(TopicProgress.topic_id.in_(ids))):
+                raise ValueError("Students have already practised this course's topics, so they can't be replaced. "
+                                 "Create a new course for the syllabus instead.")
+            qids = list(s.scalars(select(Question.id).where(Question.topic_id.in_(ids))))
+            if qids:
+                s.execute(delete(Review).where(Review.question_id.in_(qids)))
+                s.execute(delete(QuestionReport).where(QuestionReport.question_id.in_(qids)))
+                s.execute(delete(Question).where(Question.id.in_(qids)))
+            s.execute(update(PastQuestion).where(PastQuestion.topic_id.in_(ids)).values(topic_id=None))
+            # Sessions already built around a removed topic are rebuilt on the next visit.
+            for ds in s.scalars(select(DailySession).where(DailySession.day >= config.local_today())):
+                if (ds.plan.get("card") or {}).get("topic_id") in ids:
+                    s.delete(ds)
+            s.execute(delete(Topic).where(Topic.id.in_(ids)))
+            existing = []
+        start = max((t.position for t in existing), default=0)
+        n = 0
+        for unit in syllabus.units:
+            for title in unit.topics:
+                n += 1
+                s.add(Topic(subject_id=subject.id, position=start + n, source=f"Syllabus · {unit.title}"[:300],
+                            text="", title=title, unit=unit.title[:200], notes_origin="ai"))
+        sub = s.get(Subject, subject.id)
+        sub.syllabus = syllabus.model_dump()
+        s.commit()
+    return {"units": len(syllabus.units), "topics_added": n,
+            "next": "Generate: notes are written for each topic, then its questions"}
+
+
 def get_subject(code: str) -> Subject:
     with db.session() as s:
         subject = s.scalar(select(Subject).where(Subject.code == code.strip().upper()))
@@ -131,9 +187,11 @@ def add_past_paper(subject_code: str, text: str, year: int | None = None) -> int
     with db.session() as s:
         topics = s.scalars(select(Topic).where(Topic.subject_id == subject.id).order_by(Topic.position)).all()
         if not topics:
-            raise ValueError("Add the notes before the past papers (questions are matched to topics).")
+            raise ValueError("Add the notes or the syllabus before the past papers (questions are matched to topics).")
         questions = content.split_past_paper(text)
-        matches = content.match_to_topics([q["text"] for q in questions], [{"text": t.text} for t in topics])
+        # Match on the title too: a topic from a syllabus may not have notes yet.
+        matches = content.match_to_topics([q["text"] for q in questions],
+                                          [{"text": f"{t.title} {t.unit} {t.text}"} for t in topics])
         for q, idx in zip(questions, matches):
             topic = topics[idx] if idx is not None else None
             s.add(PastQuestion(subject_id=subject.id, topic_id=topic.id if topic else None,
@@ -163,34 +221,57 @@ def _rubric_dump(q: "generate.GeneratedQuestion") -> list[dict]:
     return [p.model_dump() for p in q.rubric]
 
 
+# Questions on notes the AI wrote from a syllabus wait for a second model (a different family) to
+# agree before they go live: there's no teacher's source to check them against (generate.py).
+AWAITING_CHECK = "waiting for the AI check (notes written by AI from the syllabus)"
+
+
 def _new_question_row(topic: Topic, q: "generate.GeneratedQuestion", issue: str | None, reason: str = "") -> Question:
     live = _published()
+    if topic.notes_origin == "ai" and not issue:
+        return Question(topic_id=topic.id, kind="written", prompt=q.question, marks=q.marks, rubric=_rubric_dump(q),
+                        model_answer=q.model_answer, explanation=q.tip, evidence=q.evidence, level=q.level,
+                        status="draft", status_reason=AWAITING_CHECK)
     return Question(topic_id=topic.id, kind="written", prompt=q.question, marks=q.marks, rubric=_rubric_dump(q),
                     model_answer=q.model_answer, explanation=q.tip, evidence=q.evidence, level=q.level,
                     status="auto_rejected" if issue else live,
                     status_reason=issue or reason or ("published: passed the automatic checks" if live == "approved" else ""))
 
 
-def generate_questions(subject_code: str, llm, only_missing: bool = True, limit: int | None = None) -> dict:
+def generate_questions(subject_code: str, llm, only_missing: bool = True, limit: int | None = None,
+                       judge_llm=None) -> dict:
     """
     Run the LLM over each topic that has no written questions yet: title, summary, key points,
-    the simple layer and written questions with marking schemes. Questions whose every marking
-    point is backed by the notes go live straight away (auto-publish); the rest are auto_rejected.
-    A topic's existing title, summary and simple layer are kept (faculty may have edited them).
-    `limit` counts LLM calls (topics), to stay inside free-tier quotas.
+    the simple layer and written questions (at the course's marks) with marking schemes. Questions
+    whose every marking point is backed by the notes go live straight away (auto-publish); the rest
+    are auto_rejected. A topic's existing title, summary and simple layer are kept (faculty may have
+    edited them). `limit` counts topics, to stay inside free-tier quotas.
+
+    A topic from a syllabus with no notes first gets notes written by the AI (one more call). Its
+    questions go live only once `judge_llm` (a different model family) agrees with each of them;
+    without a judge they wait as drafts for run_ai_check (check_questions).
     """
     subject = get_subject(subject_code)
-    stats = {"topics": 0, "published": 0, "draft": 0, "auto_rejected": 0, "failed_topics": 0, "simple_explanations": 0}
+    marks = generate.course_marks(subject.question_marks)
+    stats = {"topics": 0, "published": 0, "draft": 0, "auto_rejected": 0, "failed_topics": 0, "simple_explanations": 0,
+             "notes_written": 0, "held_for_check": 0}
     with db.session() as s:
         topics = s.scalars(select(Topic).where(Topic.subject_id == subject.id).order_by(Topic.position)).all()
-        for topic in topics:
+        for i, topic in enumerate(topics):
             has_written = any(q.kind == "written" and q.status != "rejected" for q in topic.questions)
             if only_missing and has_written:
                 continue
             if limit is not None and stats["topics"] >= limit:
                 break
             try:
-                pack = generate.generate_pack(topic.text, llm)
+                if not topic.text.strip():
+                    near = [t.title for t in topics[max(0, i - 2):i + 3] if t.id != topic.id and t.unit == topic.unit]
+                    topic.text = generate.write_notes(topic.title, topic.unit, subject.name, llm, near,
+                                                      (subject.syllabus or {}).get("books", []))
+                    topic.notes_origin = "ai"
+                    stats["notes_written"] += 1
+                    s.commit()          # keep the notes even if the questions fail: no second call for them
+                pack = generate.generate_pack(topic.text, llm, marks)
             except Exception as e:
                 log.error(f"Generation failed for topic {topic.id}: {e}")
                 stats["failed_topics"] += 1
@@ -200,17 +281,44 @@ def generate_questions(subject_code: str, llm, only_missing: bool = True, limit:
             topic.key_points = topic.key_points or pack.key_points
             if not topic.simple_status:
                 stats["simple_explanations"] += _store_simple(topic, pack)
+            rows = []
             for q in pack.questions:
                 row = _new_question_row(topic, q, generate.grounding_issue(q, topic.text))
                 s.add(row)
-                stats["published" if row.status == "approved" else row.status] += 1
-            stats["topics"] += 1
+                rows.append(row)
             s.flush()
+            held = [r for r in rows if r.status_reason == AWAITING_CHECK]
+            if held and judge_llm is not None:
+                _second_opinion(held, topic, judge_llm)
+            for row in rows:
+                if row.status_reason == AWAITING_CHECK:
+                    stats["held_for_check"] += 1
+                else:
+                    stats["published" if row.status == "approved" else row.status] += 1
+            stats["topics"] += 1
             for row in topic.questions:
                 if row.status == "approved" and row.kind == "written":
                     _queue_for_learners(s, row)
             s.commit()
     return stats
+
+
+def _second_opinion(rows: list[Question], topic: Topic, judge_llm) -> None:
+    """The independent check on questions held back (AI-written notes), one judge call per question.
+    Agreed ones go live; flagged ones stay drafts with the reason, for the teacher to look at."""
+    from daily10 import quality
+
+    items = [{"id": r.id, "notes": topic.text, "prompt": r.prompt, "marks": r.marks, "rubric": r.rubric} for r in rows]
+    verdicts = quality.judge(items, judge_llm)
+    for r, item in zip(rows, items):
+        verdict = verdicts.get(r.id) or {"error": "no verdict"}
+        if "error" in verdict:
+            continue                                        # stays held; run_ai_check retries it
+        reason = quality.flag_reason(item, verdict)
+        if reason:
+            r.status_reason = f"{quality.FLAGGED}: {reason}"
+        else:
+            r.status, r.status_reason = _published(), quality.PASSED
 
 
 def list_questions(subject_code: str, status: str | None = None) -> list[dict]:
@@ -377,7 +485,7 @@ def generate_model_answers(subject_code: str, llm, only_missing: bool = True, li
     `limit` counts LLM calls.
     """
     subject = get_subject(subject_code)
-    stats = {"model_answers": 0, "reused": 0, "failed": 0, "no_topic": 0}
+    stats = {"model_answers": 0, "reused": 0, "failed": 0, "no_topic": 0, "waiting_for_notes": 0}
     with db.session() as s:
         pqs = s.scalars(select(PastQuestion).where(PastQuestion.subject_id == subject.id)
                         .order_by(PastQuestion.id)).all()
@@ -388,6 +496,9 @@ def generate_model_answers(subject_code: str, llm, only_missing: bool = True, li
                 stats["no_topic"] += 1
                 continue
             if only_missing and pq.answer_status:
+                continue
+            if not pq.topic.text.strip():        # a syllabus topic whose notes aren't written yet
+                stats["waiting_for_notes"] += 1
                 continue
             twin = done.get(_norm_question(pq.text))
             if twin is not None and twin.id != pq.id and (twin.marks or 0) == (pq.marks or 0):
@@ -406,6 +517,8 @@ def generate_model_answers(subject_code: str, llm, only_missing: bool = True, li
                 continue
             # Live straight away (auto-publish) unless its quotes didn't check out against the notes.
             unbacked = "aren't in the notes" in check or "no quotes" in check
+            if pq.topic.notes_origin == "ai":
+                check = f"{check} Notes written by AI from the syllabus.".strip()
             pq.model_answer, pq.answer_status, pq.answer_check = answer.model_dump(), "draft" if unbacked else _published(), check
             done[_norm_question(pq.text)] = pq
             stats["model_answers"] += 1
@@ -585,6 +698,7 @@ def student_topic(student_code: str, topic_id: int) -> dict:
         return {"id": t.id, "number": i + 1, "of": len(ids), "subject": t.subject.name, "subject_code": t.subject.code,
                 "title": t.title or t.source, "summary": t.summary, "key_points": t.key_points or [],
                 "simple": _simple_layer(t), "source": t.source, "notes": t.text, "exam_weight": t.exam_weight,
+                "ai_notes": t.notes_origin == "ai",
                 "learned_on": learned.isoformat() if learned else None,
                 "previous_id": ids[i - 1] if i > 0 else None, "next_id": ids[i + 1] if i + 1 < len(ids) else None,
                 "past_questions": papers}
@@ -656,7 +770,7 @@ def edit_question(question_id: int, changes: dict, editor: str = "faculty") -> d
             if v is not None:
                 merged["question" if k == "prompt" else k] = v
         try:
-            checked = generate.GeneratedQuestion.model_validate(merged)
+            checked = generate.checked_question(merged, q.topic.subject.question_marks)
         except Exception as e:
             raise ValueError(f"That edit doesn't make a valid question: {e}")
         issue = generate.grounding_issue(checked, q.topic.text)
@@ -726,7 +840,10 @@ def topic_overview(subject_code: str) -> list[dict]:
             counts = dict(s.execute(select(Question.status, func.count()).where(Question.topic_id == t.id)
                                     .group_by(Question.status)).all())
             out.append({"id": t.id, "position": t.position, "title": t.title or t.source, "source": t.source,
-                        "exam_weight": t.exam_weight, "questions": counts, "simple_status": t.simple_status})
+                        "exam_weight": t.exam_weight, "questions": counts, "simple_status": t.simple_status,
+                        "unit": t.unit, "ai_notes": t.notes_origin == "ai", "has_notes": bool(t.text.strip()),
+                        "awaiting_check": s.scalar(select(func.count()).where(
+                            Question.topic_id == t.id, Question.status_reason == AWAITING_CHECK)) or 0})
         return out
 
 
@@ -884,7 +1001,7 @@ def _band(s, student: Student, subject_id: int) -> str:
 def _card(topic: Topic, subject: Subject, start_simple: bool) -> dict:
     return {"topic_id": topic.id, "subject": subject.name, "title": topic.title or topic.source,
             "summary": topic.summary, "key_points": topic.key_points, "source": topic.source,
-            "exam_weight": topic.exam_weight, "start_simple": start_simple}
+            "exam_weight": topic.exam_weight, "start_simple": start_simple, "ai_notes": topic.notes_origin == "ai"}
 
 
 def _new_questions(s, topic: Topic, band: str) -> list[int]:
@@ -1381,6 +1498,7 @@ def list_subjects() -> list[dict]:
                          .order_by(Subject.semester, Subject.code)).all()
         return [{"code": sub.code, "name": sub.name, "department": sub.department, "semester": sub.semester,
                  "topics": n, "exam_date": sub.exam_date.isoformat() if sub.exam_date else None,
+                 "question_marks": list(generate.course_marks(sub.question_marks)),
                  "created_by": sub.created_by} for sub, n in rows]
 
 
@@ -1411,7 +1529,7 @@ def check_questions(subject_code: str, llm, recheck: bool = False) -> dict:
                          .where(Topic.subject_id == subject.id, Question.kind == "written",
                                 Question.status.in_(("draft", "approved")))).all()
         for q, topic in rows:
-            if not recheck and q.status_reason.startswith((quality.PASSED, quality.FLAGGED)):
+            if not recheck and q.status_reason.startswith((quality.PASSED, quality.FLAGGED)) and q.status_reason != AWAITING_CHECK:
                 continue
             item = {"id": q.id, "notes": topic.text, "prompt": q.prompt, "marks": q.marks, "rubric": q.rubric}
             verdict = quality.judge([item], llm)[q.id]
@@ -1420,6 +1538,8 @@ def check_questions(subject_code: str, llm, recheck: bool = False) -> dict:
                 stats["errors"] += 1
                 continue
             reason = quality.flag_reason(item, verdict)
+            if not reason and q.status_reason == AWAITING_CHECK:
+                q.status = _published()                     # AI-written notes: a second model agreed
             q.status_reason = f"{quality.FLAGGED}: {reason}" if reason else quality.PASSED
             if reason and q.status == "approved":
                 q.status = "draft"

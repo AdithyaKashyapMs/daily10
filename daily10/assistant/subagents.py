@@ -172,7 +172,7 @@ def ask_notes(subject: str, question: str, ctx: Context | None = None, asker: st
 
 class SuggestedEdit(BaseModel):
     prompt: str
-    marks: int = Field(description="2, 5 or 10")
+    marks: int = Field(description="One of the course's marks (default 2, 5 or 10)")
     rubric: list[dict] = Field(description="Marking points: {point, marks, keywords, evidence (word-for-word quote "
                                            "from THIS question's topic notes)}, adding up to marks")
     model_answer: str
@@ -236,8 +236,9 @@ def review_question(question_id: int, ctx: Context | None = None) -> QuestionRev
     if out.suggested_edit:
         try:
             e = SuggestedEdit.model_validate(out.suggested_edit)
-            checked = generate.GeneratedQuestion(question=e.prompt, marks=e.marks, rubric=e.rubric,
-                                                 model_answer=e.model_answer, tip=e.tip)
+            checked = generate.checked_question({"question": e.prompt, "marks": e.marks, "rubric": e.rubric,
+                                                 "model_answer": e.model_answer, "tip": e.tip},
+                                                service.get_subject(q["subject"]).question_marks)
             issue = generate.grounding_issue(checked, "\n".join(p["content"] for p in topic["passages"]))
             if issue:
                 dropped = issue
@@ -265,7 +266,7 @@ class DraftRubricPoint(BaseModel):
 
 class DraftQuestion(BaseModel):
     prompt: str
-    marks: int = Field(description="2 (define/list), 5 (explain how/why) or 10 (full exam answer)")
+    marks: int = Field(description="One of the course's marks given in the task (default 2, 5 or 10)")
     rubric: list[DraftRubricPoint] = Field(description="The marking scheme, adding up to marks")
     model_answer: str = Field(description="A full-marks answer in exam style: definition, headed points, example")
     tip: str = ""
@@ -293,7 +294,10 @@ def draft_questions(subject: str, focus: str, n: int, ctx: Context | None = None
     """Finds the notes on `focus`, writes written questions, saves the grounded ones (live with auto-publish)."""
     ctx = _faculty(ctx, actor)
     n = max(1, min(n, 6))
-    r = run(WRITER, f"Write {n} questions for students of subject {subject.upper()} about: {focus}.", ctx, subject)
+    marks = service.get_subject(subject).question_marks
+    allowed = ", ".join(map(str, generate.course_marks(marks)))
+    r = run(WRITER, f"Write {n} questions for students of subject {subject.upper()} about: {focus}. "
+                    f"This course sets questions for {allowed} marks.", ctx, subject)
     created, discarded = [], []
     for raw in r.output.questions[:n]:
         cite = raw.citation.strip("[] ")
@@ -302,9 +306,9 @@ def draft_questions(subject: str, focus: str, n: int, ctx: Context | None = None
             discarded.append(f"{raw.prompt[:80]}: cites {cite or 'nothing'}, not a retrieved notes passage")
             continue
         try:
-            q = generate.GeneratedQuestion(question=raw.prompt, marks=raw.marks,
-                                           rubric=[p.model_dump() for p in raw.rubric],
-                                           model_answer=raw.model_answer, tip=raw.tip)
+            q = generate.checked_question({"question": raw.prompt, "marks": raw.marks,
+                                           "rubric": [p.model_dump() for p in raw.rubric],
+                                           "model_answer": raw.model_answer, "tip": raw.tip}, marks)
         except ValidationError as err:
             discarded.append(f"{raw.prompt[:80]}: {err.errors()[0]['msg']}")
             continue

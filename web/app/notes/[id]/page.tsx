@@ -97,7 +97,9 @@ function TopicInner() {
         )}
         {view === "simple" && t.simple && <SimpleExplanation layer={t.simple} />}
         {view === "notes" && <NotesText text={t.notes} query={query} />}
-        <p className="mt-5 border-t border-line pt-3 text-xs text-muted">From your notes: {t.source}</p>
+        <p className="mt-5 border-t border-line pt-3 text-xs text-muted">
+          {t.ai_notes ? "Notes written by AI from your syllabus (your teacher hasn't added notes for this topic). Check anything doubtful in your textbook." : `From your notes: ${t.source}`}
+        </p>
       </article>
 
       <button onClick={() => openDoubts()} className="inline-flex items-center gap-1.5 self-start rounded-lg px-2 py-1 text-sm font-semibold text-plum hover:bg-plum-soft">

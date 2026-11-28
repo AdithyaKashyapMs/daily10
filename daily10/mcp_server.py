@@ -301,7 +301,7 @@ async def edit_question(question_id: int, prompt: str | None = None, marks: int 
     Args:
         question_id: The question.
         prompt: New question text.
-        marks: 2, 5 or 10.
+        marks: One of the course's marks (default 2, 5 or 10; see list_subjects).
         rubric: Marking points, each {"point", "marks", "keywords", "evidence"}.
         model_answer: A full-marks answer in exam style.
         tip: One line on how to answer it well.

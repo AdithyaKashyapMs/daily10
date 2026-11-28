@@ -345,7 +345,9 @@ function TodayInner() {
               </>
             )}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-              <p className="text-sm text-ink-soft">From your notes: {c.source}</p>
+              <p className="text-sm text-ink-soft">
+                {c.ai_notes ? "Written by AI from your syllabus: check anything doubtful in your textbook." : `From your notes: ${c.source}`}
+              </p>
               <button onClick={() => openDoubts()} className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-semibold text-plum hover:bg-plum-soft">
                 <Icon name="sparkle" size={15} /> Have a doubt? Ask
               </button>

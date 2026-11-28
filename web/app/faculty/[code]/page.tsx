@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { api, type Subject, type TopicRow } from "@/lib/api";
 import { useFaculty } from "@/lib/session";
 import FacultyShell from "@/components/FacultyShell";
@@ -15,6 +15,7 @@ export default function SubjectTopics() {
   const [topics, setTopics] = useState<TopicRow[] | null>(null);
   const [subject, setSubject] = useState<Subject | null>(null);
   const [exam, setExam] = useState("");
+  const [marks, setMarks] = useState("");
   const [editing, setEditing] = useState<{ id: number; title: string } | null>(null);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
@@ -26,6 +27,7 @@ export default function SubjectTopics() {
       const s = subjects.find((x) => x.code === code.toUpperCase()) ?? null;
       setSubject(s);
       setExam(s?.exam_date ?? "");
+      setMarks((s?.question_marks ?? [2, 5, 10]).join(", "));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -84,6 +86,24 @@ export default function SubjectTopics() {
         </button>
       </section>
 
+      <section className="sticker mt-4 flex flex-wrap items-end gap-3 p-4">
+        <div className="min-w-0 flex-1">
+          <label htmlFor="marks" className="label">Questions are set for (marks)</label>
+          <input id="marks" value={marks} onChange={(e) => setMarks(e.target.value)} className="input" placeholder="2, 5, 10" inputMode="numeric" />
+          <p className="hint">
+            Two to four values, e.g. 6, 8, 10 if your exam&apos;s 20-mark questions come in parts. Each topic gets one question per value.
+            Applies to questions generated from now on.
+          </p>
+        </div>
+        <button
+          onClick={() => act(() => api.setMarks(code, marks.split(/[^0-9]+/).filter(Boolean).map(Number)), "Marks saved. New questions will be set for these marks.")}
+          disabled={marks.replace(/\s/g, "") === (subject?.question_marks ?? [2, 5, 10]).join(",")}
+          className="btn btn-primary"
+        >
+          Save marks
+        </button>
+      </section>
+
       {topics && topics.length === 0 && (
         <div className="sticker-lg mt-6 flex flex-col items-center gap-3 bg-sun-soft p-8 text-center">
           <Snappy pose="papers" size={130} />
@@ -123,8 +143,15 @@ export default function SubjectTopics() {
                 {topics.map((t, i) => {
                   // Asked in past papers but nothing approved: where an hour of review pays off most.
                   const gap = t.exam_weight > 0 && n(t, "approved") === 0;
+                  const newUnit = t.unit && t.unit !== topics[i - 1]?.unit;
                   return (
-                    <tr key={t.id} className={`border-b-2 border-ink/10 font-semibold last:border-0 ${gap ? "bg-tomato-soft" : ""}`}>
+                    <Fragment key={t.id}>
+                    {newUnit && (
+                      <tr className="border-b border-line bg-paper">
+                        <td colSpan={5} className="px-4 py-2 font-display text-base font-semibold">{t.unit}</td>
+                      </tr>
+                    )}
+                    <tr className={`border-b-2 border-ink/10 font-semibold last:border-0 ${gap ? "bg-tomato-soft" : ""}`}>
                       <td className="px-4 py-2.5 tabular-nums text-ink-soft">{i + 1}</td>
                       <td className="px-4 py-2.5">
                         {editing?.id === t.id ? (
@@ -146,7 +173,12 @@ export default function SubjectTopics() {
                             {t.title} <span aria-hidden className="text-ink-soft">✎</span>
                           </button>
                         )}
-                        {t.title !== t.source && <span className="block text-xs text-ink-soft">{t.source}</span>}
+                        {t.title !== t.source && !t.unit && <span className="block text-xs text-ink-soft">{t.source}</span>}
+                        {t.ai_notes && (
+                          <span className="block text-xs font-bold text-ink-soft">
+                            {t.has_notes ? "Notes written by AI from the syllabus" : "From the syllabus · notes written on Generate"}
+                          </span>
+                        )}
                         {gap && <span className="block text-xs font-extrabold text-tomato">Asked in exams, no approved questions yet</span>}
                       </td>
                       <td className="px-4 py-2.5">
@@ -157,7 +189,8 @@ export default function SubjectTopics() {
                       </td>
                       <td className="space-x-1 px-4 py-2.5">
                         {n(t, "approved") > 0 && <span className="chip bg-mint-soft">{n(t, "approved")} approved</span>}
-                        {n(t, "draft") > 0 && <span className="chip bg-sun-soft">{n(t, "draft")} to review</span>}
+                        {t.awaiting_check > 0 && <span className="chip bg-sky-soft">{t.awaiting_check} waiting for AI check</span>}
+                        {n(t, "draft") - t.awaiting_check > 0 && <span className="chip bg-sun-soft">{n(t, "draft") - t.awaiting_check} to review</span>}
                         {n(t, "auto_rejected") > 0 && <span className="chip bg-tomato-soft">{n(t, "auto_rejected")} auto-rejected</span>}
                         {t.simple_status === "approved" && <span className="chip bg-sky-soft">🧩 simple ✓</span>}
                         {t.simple_status === "draft" && <span className="chip bg-sun-soft">🧩 simple to review</span>}
@@ -167,6 +200,7 @@ export default function SubjectTopics() {
                         <Link href={`/faculty/${code}/preview/${t.id}`} className="font-extrabold text-brand underline">Preview</Link>
                       </td>
                     </tr>
+                    </Fragment>
                   );
                 })}
               </tbody>

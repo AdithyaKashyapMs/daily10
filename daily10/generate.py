@@ -1,8 +1,9 @@
 """
 Topic -> title, summary, key points and WRITTEN exam questions, grounded in the notes.
 
-Semester exams are written, so every question is one a student answers in their own words:
-2 marks (define / list), 5 marks (explain how or why) or 10 marks (a full exam answer). Each comes
+Exams are written, so every question is one a student answers in their own words. By default
+2 marks (define / list), 5 marks (explain how or why) or 10 marks (a full exam answer); a course
+can set its own marks (e.g. 6, 8 and 10 where 20-mark questions come in parts). Each comes
 with a marking scheme ("rubric"): the points an examiner gives marks for, with the keywords
 they look for and a quote from the notes that backs each point; and a model answer written
 the way examiners reward (definition, headed points, example, conclusion).
@@ -28,16 +29,38 @@ import json
 import re
 
 import logging
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
 log = logging.getLogger(__name__)
 
 
 LEVELS = ("warmup", "core", "exam")
-MARKS = (2, 5, 10)
-LEVEL_FOR_MARKS = {2: "warmup", 5: "core", 10: "exam"}
-QUESTION_MIX = (2, 2, 5, 10)        # per topic: two short, one medium, one long
+MARKS = (2, 5, 10)                  # the default; a course can set its own (Subject.question_marks)
+QUESTION_MIX = (2, 2, 5, 10)        # per topic, for the default marks: two short, one medium, one long
 QUESTIONS_PER_TOPIC = len(QUESTION_MIX)
+
+
+def course_marks(marks) -> tuple[int, ...]:
+    """A course's question marks, smallest first; the default when it hasn't set any."""
+    clean = sorted({int(m) for m in (marks or []) if 1 <= int(m) <= 20})
+    return tuple(clean) if len(clean) >= 2 else MARKS
+
+
+def level_for(marks: int, allowed: tuple[int, ...] = MARKS) -> str:
+    """Smallest marks = warmup, largest = exam, anything between = core (the session ladder)."""
+    if marks <= allowed[0]:
+        return "warmup"
+    return "exam" if marks >= allowed[-1] else "core"
+
+
+def question_mix(allowed: tuple[int, ...]) -> tuple[int, ...]:
+    """Which questions each topic gets: the default mix, or one of each of the course's marks."""
+    return QUESTION_MIX if allowed == MARKS else allowed
+
+
+def checked_question(data: dict, marks=None) -> "GeneratedQuestion":
+    """Validate a question against a course's marks (snapping e.g. 7 to the nearest allowed)."""
+    return GeneratedQuestion.model_validate(data, context={"marks": course_marks(marks)})
 GLOSSARY_MAX = 8
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -56,7 +79,7 @@ class RubricPoint(BaseModel):
 
 class GeneratedQuestion(BaseModel):
     question: str
-    marks: int = Field(description="2, 5 or 10")
+    marks: int = Field(description="The question's marks: one of the course's marks (default 2, 5 or 10)")
     rubric: list[RubricPoint] = Field(description="The marking scheme: points that add up to `marks`")
     model_answer: str = Field(description="A full-marks answer, written as a student should in the exam")
     tip: str = Field("", description="One line on how to write this answer well in the exam")
@@ -64,16 +87,18 @@ class GeneratedQuestion(BaseModel):
 
     @field_validator("marks", mode="before")
     @classmethod
-    def _marks(cls, v) -> int:
+    def _marks(cls, v, info: ValidationInfo) -> int:
         try:
             m = int(float(v))
         except (TypeError, ValueError):
             raise ValueError("marks must be a number")
-        return min(MARKS, key=lambda x: abs(x - m))
+        return min(_allowed(info), key=lambda x: abs(x - m))
 
     @model_validator(mode="after")
-    def _check(self) -> "GeneratedQuestion":
-        self.question, self.model_answer = self.question.strip(), self.model_answer.strip()
+    def _check(self, info: ValidationInfo) -> "GeneratedQuestion":
+        # "Explain X (6 marks)." -> "Explain X.": the marks are shown separately.
+        self.question = re.sub(r"\s*[\(\[]\s*\d{1,2}\s*marks?\s*[\)\]]", "", self.question.strip(), flags=re.I).strip()
+        self.model_answer = self.model_answer.strip()
         self.rubric = [p for p in self.rubric if p.point.strip() and p.marks > 0]
         if not self.question or not self.model_answer:
             raise ValueError("needs a question and a model answer")
@@ -85,12 +110,16 @@ class GeneratedQuestion(BaseModel):
                 p.marks = max(0.5, round(p.marks * self.marks / total * 2) / 2)
             diff = self.marks - sum(p.marks for p in self.rubric)
             self.rubric[-1].marks = max(0.5, self.rubric[-1].marks + diff)
-        self.level = LEVEL_FOR_MARKS[self.marks]
+        self.level = level_for(self.marks, _allowed(info))
         return self
 
     @property
     def evidence(self) -> str:
         return self.rubric[0].evidence if self.rubric else ""
+
+
+def _allowed(info: ValidationInfo | None) -> tuple[int, ...]:
+    return ((info.context or {}).get("marks") if info else None) or MARKS
 
 
 class GlossaryTerm(BaseModel):
@@ -114,23 +143,22 @@ class TopicPack(SimpleLayer):
     questions: list[GeneratedQuestion]
 
 
-PROMPT = """You are an experienced university examiner helping engineering students prepare
-for WRITTEN semester exams, 10 minutes a day. Below are the lecture notes for one topic.
+PROMPT = """You are an experienced examiner helping students prepare for WRITTEN exams,
+10 minutes a day. Below are the lecture notes for one topic.
 Using ONLY these notes:
 
 1. A short title (max 8 words).
 2. A plain-language summary (max 120 words) a student can read in 2 minutes.
 3. 3 to 5 key points to remember.
 4. {n} written exam questions, as they appear in university papers: {mix}.
-   - 2 marks: "Define ...", "List ...", "What is ...". 5 marks: "Explain how/why ...",
-     "Differentiate ...". 10 marks: "Explain ... with a neat diagram", "Describe ... in detail".
+{styles}
    - "rubric": the marking scheme, the points an examiner gives marks for, adding up to the
      question's marks (half marks allowed). Each point: "point" (what the answer must say),
      "marks", "keywords" (1-4 technical words the examiner looks for) and "evidence" (a short
      quote copied WORD FOR WORD from the notes that backs the point).
    - "model_answer": a full-marks answer in exam style: a one-line definition first, then short
-     headed points (use "- " bullets), an example from the notes if there is one, and for 10
-     marks a line "Diagram: ..." saying what to draw. About 40 words per mark.
+     headed points (use "- " bullets), an example from the notes if there is one, and for the
+     longest answers a line "Diagram: ..." saying what to draw. About 40 words per mark.
    - "tip": one line on how to score well on it (e.g. "Start with the definition, then list
      all four conditions").
 {simple}
@@ -228,23 +256,40 @@ def generate_simple(notes: str, llm, attempts: int = 2) -> SimpleLayer:
     raise ValueError(f"Could not generate a simple explanation: {error}")
 
 
-def _mix(n: int) -> str:
-    marks = list(QUESTION_MIX[:n]) + [5] * max(0, n - len(QUESTION_MIX))
-    return ", ".join(f"{marks.count(m)} of {m} marks" for m in MARKS if marks.count(m))
+def _mix(mix: tuple[int, ...]) -> str:
+    return ", ".join(f"{mix.count(m)} of {m} marks" for m in sorted(set(mix)))
 
 
-def generate_pack(notes: str, llm, n_questions: int = QUESTIONS_PER_TOPIC, attempts: int = 2) -> TopicPack:
-    """Ask the LLM (JSON mode) for a TopicPack; retry once if the JSON doesn't match the schema."""
+def _styles(allowed: tuple[int, ...]) -> str:
+    """How each kind of question is asked, by its place in the course's marks."""
+    if allowed == MARKS:
+        return ('   - 2 marks: "Define ...", "List ...", "What is ...". 5 marks: "Explain how/why ...",\n'
+                '     "Differentiate ...". 10 marks: "Explain ... with a neat diagram", "Describe ... in detail".')
+    lines = []
+    for m in allowed:
+        kind = {"warmup": '"Explain ... with an example", "Differentiate ...", "List and explain ..."',
+                "core": '"Explain ... with an example", "Explain the steps of ...", a worked example',
+                "exam": '"Explain ... with a neat diagram", "Describe ... in detail", "Apply ... to ..."'}[level_for(m, allowed)]
+        lines.append(f"{m} marks: {kind}")
+    return "   - " + ". ".join(lines) + "."
+
+
+def generate_pack(notes: str, llm, marks=None, attempts: int = 2) -> TopicPack:
+    """Ask the LLM (JSON mode) for a TopicPack with questions at the course's marks; retry once if
+    the JSON doesn't match the schema."""
+    allowed = course_marks(marks)
+    mix = question_mix(allowed)
     error = None
     for _ in range(attempts):
-        raw = llm.invoke(PROMPT.format(n=n_questions, mix=_mix(n_questions), notes=notes, simple=SIMPLE_TASK)).content
+        raw = llm.invoke(PROMPT.format(n=len(mix), mix=_mix(mix), styles=_styles(allowed), notes=notes,
+                                       simple=SIMPLE_TASK)).content
         try:
             data = json.loads(raw)
             # Drop malformed questions individually instead of rejecting the whole topic.
             good = []
             for q in data.get("questions", []):
                 try:
-                    good.append(GeneratedQuestion.model_validate(q))
+                    good.append(checked_question(q, allowed))
                 except ValidationError as e:
                     log.warning(f"Dropped malformed generated question: {e.errors()[0]['msg']}")
             data["questions"] = good
@@ -471,3 +516,111 @@ def generate_model_answer(question: str, notes: str, llm, marks: int | None = No
             error = e
             log.warning(f"Model answer generation returned invalid JSON, retrying: {e}")
     raise ValueError(f"Could not generate a model answer: {error}")
+
+
+# --- Courses that start from a syllabus ----------------------------------------------------------
+#
+# A teacher may have only the syllabus. It is read into units and daily topics (one LLM call for
+# the whole syllabus); then, for each topic with no notes, the LLM writes exam-oriented study notes
+# (one call per topic), and questions are made from those notes in the usual way.
+#
+# There is no teacher's source to check AI-written notes against, so the grounding check alone
+# proves only that the questions agree with the AI's own notes. service.generate_questions therefore
+# holds such questions back until a second model, from a different family, agrees with them
+# (quality.judge), and students see that the notes were written by AI from the syllabus.
+
+class SyllabusUnit(BaseModel):
+    title: str = Field(description='The unit as the syllabus names it, e.g. "Unit III: Classification and Prediction"')
+    topics: list[str] = Field(description="Daily topics in syllabus order, each about 10 minutes of study")
+
+    @field_validator("topics", mode="before")
+    @classmethod
+    def _topics(cls, v) -> list[str]:
+        return [str(x).strip()[:200] for x in (v or []) if str(x).strip()]
+
+
+class Syllabus(BaseModel):
+    course: str = ""
+    books: list[str] = Field(default_factory=list, description="Text books named in the syllabus")
+    units: list[SyllabusUnit]
+
+    @model_validator(mode="after")
+    def _check(self) -> "Syllabus":
+        self.units = [u for u in self.units if u.topics]
+        if not self.units:
+            raise ValueError("no units with topics found")
+        return self
+
+    def topic_count(self) -> int:
+        return sum(len(u.topics) for u in self.units)
+
+
+SYLLABUS_PROMPT = """Below is a course syllabus, read from a PDF or photos (so it may have OCR slips such
+as words run together). Turn its CONTENT into daily study topics for a student who studies 10 minutes
+a day.
+
+- Use only the units/modules and their content lines. Ignore course objectives, outcomes, CO/PO or
+  CO-GA mappings, hours, credits, the exam scheme, text books, reference books, links and MOOCs.
+- Keep the syllabus order, unit by unit. Fix obvious OCR slips ("Datawarehousing" -> "Data warehousing").
+- Each daily topic is one teachable idea, about 10 minutes of study: usually one item of the content
+  line. Join items too small to stand alone ("Central Tendency" with "Measures of Central Tendency");
+  split an item that is really several ideas. Short, specific titles, at most 10 words.
+- Also list the text books by title (for the notes writer to follow their treatment).
+
+Reply with one JSON object: {{"course": "...", "books": ["..."], "units": [{{"title": "Unit I: ...",
+"topics": ["...", "..."]}}]}}
+
+SYLLABUS:
+{syllabus}"""
+
+
+def read_syllabus(text: str, llm, attempts: int = 2) -> Syllabus:
+    """The syllabus's units and daily topics, in order (one LLM call, JSON mode)."""
+    error = None
+    for _ in range(attempts):
+        raw = llm.invoke(SYLLABUS_PROMPT.format(syllabus=text[:30000])).content
+        try:
+            return Syllabus.model_validate(json.loads(raw))
+        except (ValueError, ValidationError) as e:
+            error = e
+            log.warning(f"Syllabus reading returned invalid JSON, retrying: {e}")
+    raise ValueError(f"Couldn't find the units and topics in that syllabus: {error}")
+
+
+NOTES_PROMPT = """You are writing study notes for students preparing for a WRITTEN university exam.
+Course: {course}
+{unit}
+Topic: {topic}
+{neighbours}{books}
+Write the notes for this topic only, as a good teacher's handout, about 350-500 words:
+- Start with a one-line definition. Then the key ideas under short headings ("## ..."), with "- "
+  bullets: what it is, how it works (numbered steps for an algorithm or a process), why it matters,
+  advantages and limitations where relevant.
+- One small worked example OF THIS TOPIC ITSELF (with numbers for anything computational), not of a
+  neighbouring topic, and, if it helps, a line "Diagram: ..." describing the diagram to draw.
+- Everything must be about "{topic}": exam questions will be set on exactly these notes.
+- Standard textbook facts only, the way the text books treat it. If you are not sure of a detail,
+  leave it out rather than guess. No history, no references, no links.
+
+Reply with one JSON object: {{"notes": "..."}}"""
+
+
+def write_notes(topic: str, unit: str, course: str, llm, neighbours: list[str] = (),
+                books: list[str] = (), attempts: int = 2) -> str:
+    """Study notes for a syllabus topic that has no teacher's notes (one LLM call)."""
+    prompt = NOTES_PROMPT.format(
+        course=course or "(not given)", unit=f"Unit: {unit}" if unit else "", topic=topic,
+        neighbours=f"Covered in the topics next to it (don't repeat them): {'; '.join(neighbours)}\n" if neighbours else "",
+        books=f"Text books: {'; '.join(books)}\n" if books else "")
+    error = None
+    for _ in range(attempts):
+        try:
+            notes = str(json.loads(llm.invoke(prompt).content).get("notes", "")).strip()
+            if len(notes) >= 200:
+                # The title heads the notes, so the questions made from them stay on this topic.
+                return notes if notes.lstrip("# ").lower().startswith(topic.lower()) else f"# {topic}\n\n{notes}"
+            error = ValueError("notes too short")
+        except ValueError as e:
+            error = e
+        log.warning(f"Notes for {topic!r} came back unusable, retrying: {error}")
+    raise ValueError(f"Couldn't write notes for {topic}: {error}")

@@ -29,6 +29,18 @@ creates a course, uploads their notes and shares an invite link; students join t
    a flagged live question is taken off students' sessions until someone looks. Two student reports
    do the same. Faculty can still edit or remove anything; they just don't have to.
 
+**No notes, only a syllabus?** Upload the syllabus instead (Upload page). One LLM call reads it
+into daily topics, one per syllabus item, unit by unit (objectives, CO mappings, books and links
+are ignored). On Generate, each topic without notes first gets exam-oriented notes written by the
+AI, then its questions as above. There is no teacher's source to check those notes against, so
+the quote check only proves the questions match the AI's own notes: their questions therefore go
+live only after a second model from a different family agrees with each one, and students see
+"Written by AI from your syllabus". About 5 LLM calls per topic (notes, pack, 3 checks).
+
+**Marks per course.** Questions default to 2, 5 and 10 marks; a course can set its own (e.g. 6, 8
+and 10 where 20-mark questions come in parts). Each topic then gets one question per value, and
+the smallest/middle/largest map to the warm-up/core/exam ladder.
+
 Generation is once per subject, shared by every student, so LLM cost doesn't grow with students.
 
 **Students, every day (~10 min): learn → recall → get marked → rewrite**

@@ -49,8 +49,11 @@ class Subject(Base):
     # Secret part of the join link (/join/<invite_code>). Courses are private: students can only
     # enrol through this link, and the teacher can reset it to stop an old link working.
     invite_code: Mapped[str | None] = mapped_column(String(32), unique=True)
-
-
+    # The marks questions are set for, smallest to largest, e.g. [6, 8, 10] for a university whose
+    # 20-mark questions come in 2-3 parts. Empty = the default [2, 5, 10] (generate.MARKS).
+    question_marks: Mapped[list] = mapped_column(JSON, default=list)
+    # The syllabus as read (generate.Syllabus: course, books, units), when the course started from one.
+    syllabus: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     topics: Mapped[list["Topic"]] = relationship(back_populates="subject", order_by="Topic.position")
@@ -77,6 +80,11 @@ class Topic(Base):
     analogy: Mapped[str] = mapped_column(Text, default="")
     glossary: Mapped[list] = mapped_column(JSON, default=list)           # [{"term", "meaning"}]
     simple_status: Mapped[str] = mapped_column(String(16), default="")   # "" (none) | draft | approved | rejected
+    # Where `text` came from: "" = the teacher's notes; "ai" = written by the AI from a syllabus
+    # line (the course has no notes for it yet). Questions on AI notes need a second model to agree
+    # before they go live, and students see the label.
+    notes_origin: Mapped[str] = mapped_column(String(8), default="")
+    unit: Mapped[str] = mapped_column(String(200), default="")           # syllabus unit, e.g. "Unit III: Classification"
 
     subject: Mapped[Subject] = relationship(back_populates="topics")
     questions: Mapped[list["Question"]] = relationship(back_populates="topic")
@@ -444,6 +452,10 @@ _ADDED_COLUMNS = [
     ("questions", "rubric", "JSON DEFAULT '[]'", None),
     ("questions", "model_answer", "TEXT DEFAULT ''", None),
     ("answer_log", "score", "FLOAT", None),
+    ("subjects", "question_marks", "JSON DEFAULT '[]'", None),
+    ("subjects", "syllabus", "JSON DEFAULT '{}'", None),
+    ("topics", "notes_origin", "VARCHAR(8) DEFAULT ''", None),
+    ("topics", "unit", "VARCHAR(200) DEFAULT ''", None),
     ("subjects", "invite_code", "VARCHAR(32)",
      "CREATE UNIQUE INDEX IF NOT EXISTS ix_subjects_invite_code ON subjects (invite_code)"),
 ]

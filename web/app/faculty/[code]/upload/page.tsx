@@ -76,8 +76,10 @@ export default function UploadPage() {
   const { code } = useParams<{ code: string }>();
   const [notes, setNotes] = useState<File[]>([]);
   const [paper, setPaper] = useState<File[]>([]);
+  const [syllabus, setSyllabus] = useState<File[]>([]);
+  const [replace, setReplace] = useState(false);
   // Where a pasted screenshot goes: the last section the pointer was over (notes by default).
-  const pasteTo = useRef<"notes" | "paper">("notes");
+  const pasteTo = useRef<"notes" | "paper" | "syllabus">("notes");
 
   useEffect(() => {
     function onPaste(e: ClipboardEvent) {
@@ -89,6 +91,7 @@ export default function UploadPage() {
       const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, "");
       const named = imgs.map((f, i) => new File([f], `screenshot-${stamp}${imgs.length > 1 ? `-${i + 1}` : ""}.png`, { type: f.type }));
       if (pasteTo.current === "paper") setPaper((p) => [...p, ...named]);
+      else if (pasteTo.current === "syllabus") setSyllabus((p) => [...p, ...named]);
       else setNotes((n) => [...n, ...named]);
     }
     window.addEventListener("paste", onPaste);
@@ -96,11 +99,11 @@ export default function UploadPage() {
   }, []);
   const [year, setYear] = useState("");
   const [limit, setLimit] = useState(5);
-  const [busy, setBusy] = useState<"" | "notes" | "paper" | "generate">("");
+  const [busy, setBusy] = useState<"" | "notes" | "paper" | "syllabus" | "generate">("");
   const [msg, setMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [stats, setStats] = useState<GenerateStats | null>(null);
 
-  async function run(kind: "notes" | "paper" | "generate", fn: () => Promise<string>) {
+  async function run(kind: "notes" | "paper" | "syllabus" | "generate", fn: () => Promise<string>) {
     setBusy(kind);
     setMsg(null);
     try {
@@ -117,6 +120,35 @@ export default function UploadPage() {
       <h1 className="font-display text-3xl font-semibold tracking-tight">Upload & generate</h1>
       <p className="mt-1 font-semibold text-ink-soft">Notes become daily topics. Past papers tell students which topics are asked most.</p>
       {msg && <p className={`alert mt-4 ${msg.kind === "ok" ? "alert-ok" : "alert-error"}`} role="status">{msg.text}</p>}
+
+      <section className="sticker mt-6 flex flex-col gap-3 p-5" onPointerEnter={() => (pasteTo.current = "syllabus")}>
+        <div>
+          <h2 className="font-display text-2xl font-extrabold">No notes? Start from the syllabus</h2>
+          <p className="font-semibold text-ink-soft">
+            Each item in the syllabus becomes a daily topic, unit by unit. When you press Generate, the AI writes study
+            notes for every topic that has none, then the questions. Students see that those notes were written by AI, and their
+            questions go live only after a second AI model agrees with them.
+          </p>
+        </div>
+        <DropZone label="Drop the syllabus here" hint="PDF, Word, photos or screenshots of the syllabus pages" multiple tint="bg-mint-soft"
+          onFiles={(f) => setSyllabus((prev) => [...prev, ...f])} />
+        <FileList files={syllabus} onChange={setSyllabus} />
+        <label className="flex items-center gap-2.5 font-semibold">
+          <input type="checkbox" className="h-4 w-4 accent-[var(--brand)]" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
+          Replace this course&apos;s current topics (only while no student has practised them)
+        </label>
+        <button
+          disabled={!me || !syllabus.length || !!busy}
+          onClick={() => run("syllabus", async () => {
+            const r = await api.uploadSyllabus(code, syllabus, replace);
+            setSyllabus([]);
+            return `Read ${r.units} units into ${r.topics_added} daily topics. Next: Generate below.`;
+          })}
+          className="btn btn-mint self-start"
+        >
+          {busy === "syllabus" ? "Reading the syllabus…" : "Make daily topics from the syllabus"}
+        </button>
+      </section>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <section className="flex flex-col gap-3" onPointerEnter={() => (pasteTo.current = "notes")}>
@@ -166,8 +198,9 @@ export default function UploadPage() {
         </div>
         <div className="flex flex-col gap-3 p-5">
           <p className="font-semibold text-ink-soft">
-            For each topic, the AI writes a short summary, key points and 6 questions. Each question must quote your notes, or it is rejected
-            automatically. Nothing reaches students until you approve it.
+            For each topic, the AI writes a short summary, key points and written questions at this course&apos;s marks, each with a
+            marking scheme. Every marking point must quote the notes, or the question is rejected automatically; the rest go live.
+            Topics from a syllabus get their notes written first.
           </p>
           <div className="flex flex-wrap items-end gap-3">
             <div className="w-40">
@@ -179,7 +212,7 @@ export default function UploadPage() {
               onClick={() => run("generate", async () => {
                 const s = await api.generate(code, limit);
                 setStats(s);
-                return s.topics ? `Done: ${s.topics} topics, ${s.draft} questions ready for review.` : "Every topic already has questions.";
+                return s.topics ? `Done: ${s.topics} topics.` : "Every topic already has questions.";
               })}
               className="btn btn-mint"
             >
@@ -200,6 +233,8 @@ export default function UploadPage() {
           {stats && (
             <div className="flex flex-wrap gap-2">
               {(stats.published ?? 0) > 0 && <span className="chip bg-mint-soft">{stats.published} questions live for students</span>}
+              {(stats.notes_written ?? 0) > 0 && <span className="chip bg-sky-soft">{stats.notes_written} topics got AI-written notes</span>}
+              {(stats.held_for_check ?? 0) > 0 && <span className="chip bg-sun-soft">{stats.held_for_check} waiting for the AI check</span>}
               {stats.draft > 0 && <span className="chip bg-sun-soft">{stats.draft} to review</span>}
               <span className="chip bg-tomato-soft">{stats.auto_rejected} auto-rejected</span>
               {(stats.model_answers ?? 0) > 0 && <span className="chip bg-plum-soft">{stats.model_answers} model answers to review</span>}

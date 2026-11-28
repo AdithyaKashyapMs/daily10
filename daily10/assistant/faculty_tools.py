@@ -129,7 +129,7 @@ def set_question_status(ctx: Context, a: StatusArgs) -> dict:
 class EditArgs(BaseModel):
     question_id: int
     prompt: str | None = None
-    marks: int | None = Field(None, description="2, 5 or 10")
+    marks: int | None = Field(None, description="One of the course's marks (default 2, 5 or 10)")
     rubric: list[dict] | None = Field(None, description="Marking points {point, marks, keywords, evidence}: evidence "
                                                        "is a word-for-word quote from the topic's notes")
     model_answer: str | None = None

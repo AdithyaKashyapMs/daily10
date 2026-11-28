@@ -224,15 +224,24 @@ def reset_invite(code: str, _: int | None = Depends(own_subject)):
 
 class SubjectPatch(BaseModel):
     exam_date: date | None = None
+    question_marks: list[int] | None = Field(None, description="e.g. [6, 8, 10]; questions generated from now on")
 
 
 @router.patch("/subjects/{code}", dependencies=[Depends(own_subject)])
 def update_subject(code: str, body: SubjectPatch):
-    """Set the exam date for everyone taking the subject (null clears it: students pick their own)."""
+    """Change only the fields sent: the exam date for everyone (null clears it: students pick their
+    own) and the marks the course's questions are set for."""
     try:
-        return service.set_subject_exam_date(code, body.exam_date)
+        out = {"code": code.upper()}
+        if "exam_date" in body.model_fields_set:
+            out |= service.set_subject_exam_date(code, body.exam_date)
+        if body.question_marks is not None:
+            out |= service.set_question_marks(code, body.question_marks)
+        return out
     except service.NotFound as e:
         _not_found(e)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 @router.get("/subjects/{code}/insights", dependencies=[Depends(own_subject)])
@@ -296,7 +305,22 @@ async def upload_notes(code: str, files: list[UploadFile] = File(...)):
         _not_found(e)
 
 
-@router.post("/subjects/{code}/past-papers", dependencies=[Depends(require_admin)])
+@router.post("/subjects/{code}/syllabus", dependencies=[Depends(own_subject)])
+async def upload_syllabus(code: str, files: list[UploadFile] = File(...), replace: bool = Form(default=False)):
+    """A syllabus (PDF, photos or screenshots) becomes daily topics, one per syllabus item. They have
+    no notes yet: Generate writes them (labelled as written by AI) and then the questions."""
+    from daily10.llm import get_json_llm
+
+    text = "\n\n".join(t for _, t in await _texts(files))
+    try:
+        return service.add_syllabus(code, text, get_json_llm(), replace=replace)
+    except service.NotFound as e:
+        _not_found(e)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.post("/subjects/{code}/past-papers", dependencies=[Depends(own_subject)])
 async def upload_past_paper(code: str, file: UploadFile | None = File(default=None),
                             files: list[UploadFile] | None = File(default=None), year: int | None = Form(default=None)):
     """One paper: a document, or photos/screenshots of its pages (read in order, as one paper)."""
@@ -317,11 +341,14 @@ async def upload_past_paper(code: str, file: UploadFile | None = File(default=No
 
 @router.post("/subjects/{code}/generate", dependencies=[Depends(own_subject)])
 def generate(code: str, limit: int | None = None):
+    from daily10 import config
     from daily10.llm import get_json_llm
 
     try:
         llm = get_json_llm()
-        stats = service.generate_questions(code, llm, limit=limit)
+        # A second model family checks questions on AI-written notes before they go live.
+        judge = get_json_llm(models=[config.JUDGE_MODEL, *config.FALLBACK_MODELS])
+        stats = service.generate_questions(code, llm, limit=limit, judge_llm=judge)
         # Past exam questions get their model answers in the same run.
         return stats | service.generate_model_answers(code, llm, limit=limit)
     except service.NotFound as e:

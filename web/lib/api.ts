@@ -20,6 +20,7 @@ export type Card = {
   exam_weight: number;
   simple: SimpleLayer | null;
   start_simple: boolean;
+  ai_notes?: boolean; // notes written by AI from the syllabus (no teacher notes yet)
 };
 
 export type SessionQuestion = {
@@ -179,6 +180,7 @@ export type Subject = {
   topics: number;
   exam_date: string | null;
   created_by: number | null;
+  question_marks: number[]; // e.g. [6, 8, 10]; default [2, 5, 10]
 };
 
 export class ApiError extends Error {
@@ -208,7 +210,7 @@ export type CourseInvite = { code: string; name: string; teacher: string | null;
 export type Invite = { code: string; invite_code: string; url: string };
 export type TopicPage = {
   id: number; number: number; of: number; subject: string; subject_code: string; title: string; summary: string;
-  key_points: string[]; simple: SimpleLayer | null; source: string; notes: string; exam_weight: number;
+  key_points: string[]; simple: SimpleLayer | null; source: string; notes: string; exam_weight: number; ai_notes?: boolean;
   learned_on: string | null; previous_id: number | null; next_id: number | null;
   past_questions: { id: number; text: string; year: number | null; marks: number; has_answer: boolean }[];
 };
@@ -221,6 +223,10 @@ export type TopicRow = {
   exam_weight: number;
   questions: Partial<Record<"draft" | "approved" | "rejected" | "auto_rejected", number>>;
   simple_status: "" | "draft" | "approved" | "rejected";
+  unit: string; // syllabus unit, for topics read from a syllabus
+  ai_notes: boolean; // notes written by AI from the syllabus
+  has_notes: boolean;
+  awaiting_check: number; // questions waiting for the second model (AI-written notes)
 };
 export type ReviewQuestion = {
   id: number;
@@ -306,6 +312,8 @@ export type GenerateStats = {
   levels_tagged?: number;
   model_answers?: number;
   reused?: number;
+  notes_written?: number; // syllabus topics that got AI-written notes
+  held_for_check?: number; // their questions still waiting for the second model
 };
 
 // Every request carries the session cookie (same origin) and the CSRF header the API requires for
@@ -411,6 +419,14 @@ export const api = {
   invite: (code: string) => faculty<Invite>("GET", `/subjects/${code}/invite`),
   resetInvite: (code: string) => faculty<Invite>("POST", `/subjects/${code}/invite/reset`),
   setExamDate: (code: string, exam_date: string | null) => faculty("PATCH", `/subjects/${code}`, { exam_date }),
+  setMarks: (code: string, question_marks: number[]) =>
+    faculty<{ question_marks: number[] }>("PATCH", `/subjects/${code}`, { question_marks }),
+  uploadSyllabus: (code: string, files: File[], replace: boolean) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    fd.append("replace", String(replace));
+    return faculty<{ units: number; topics_added: number }>("POST", `/subjects/${code}/syllabus`, fd);
+  },
   insights: (code: string) => faculty<ClassInsights>("GET", `/subjects/${code}/insights`),
   approveChecked: (code: string) => faculty<{ approved: number[] }>("POST", `/subjects/${code}/approve-checked`),
   setStatuses: (question_ids: number[], status: "approved" | "rejected" | "draft") =>
