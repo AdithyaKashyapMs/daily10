@@ -207,3 +207,32 @@ def test_existing_database_gets_the_email_column(tmp_path):
     from daily10 import service
     assert service.student_profile("ABC123")["email"] is None
     fresh_database()
+
+
+def test_migration_survives_requests_arriving_together(tmp_path):
+    """The first requests after an upgrade can start the migration on several threads (or workers)
+    at once: one adds a new column, the others must not fail with "duplicate column"."""
+    import threading
+
+    from sqlalchemy import create_engine, inspect, text
+
+    url = f"sqlite:///{tmp_path / 'old.sqlite'}"
+    db.init(url)
+    engine = create_engine(url, connect_args={"check_same_thread": False})
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE subjects DROP COLUMN question_marks"))   # as before the upgrade
+    errors, start = [], threading.Barrier(6)
+
+    def migrate():
+        start.wait()
+        try:
+            db._migrate(create_engine(url, connect_args={"check_same_thread": False}))
+        except Exception as e:      # noqa: BLE001 - any failure is the bug
+            errors.append(e)
+
+    threads = [threading.Thread(target=migrate) for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == []
+    assert "question_marks" in {c["name"] for c in inspect(engine).get_columns("subjects")}
+    fresh_database()

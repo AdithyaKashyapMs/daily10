@@ -7,6 +7,7 @@ cover the hot queries: a student's due reviews, a subject's approved questions p
 """
 
 import os
+import threading
 from datetime import date, datetime, timezone
 
 from sqlalchemy import (
@@ -463,14 +464,24 @@ _ADDED_COLUMNS = [
 
 def _migrate(engine) -> None:
     from sqlalchemy import inspect, text
+    from sqlalchemy.exc import OperationalError, ProgrammingError
 
     inspector = inspect(engine)
-    with engine.begin() as conn:
-        for table, column, sql_type, index_sql in _ADDED_COLUMNS:
-            if column not in {c["name"] for c in inspector.get_columns(table)}:
+    for table, column, sql_type, index_sql in _ADDED_COLUMNS:
+        if column in {c["name"] for c in inspector.get_columns(table)}:
+            continue
+        # Each column in its own transaction: another worker starting at the same moment may add it
+        # first, and then this one just moves on.
+        try:
+            with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
-                if index_sql:
-                    conn.execute(text(index_sql))
+        except (OperationalError, ProgrammingError) as e:
+            if "duplicate column" not in str(e).lower() and "already exists" not in str(e).lower():
+                raise
+        if index_sql:
+            with engine.begin() as conn:
+                conn.execute(text(index_sql))
+    with engine.begin() as conn:
         # Multiple choice is gone (semester exams are written): retire those questions, so every
         # "approved" query only ever sees written ones. Their history stays for progress.
         conn.execute(text("UPDATE questions SET status = 'retired' WHERE kind = 'mcq' AND status != 'retired'"))
@@ -479,7 +490,13 @@ def _migrate(engine) -> None:
         conn.execute(text("UPDATE subjects SET created_by = (SELECT MIN(id) FROM faculty) WHERE created_by IS NULL"))
 
 
+_init_lock = threading.Lock()
+
+
 def session():
     if _Session is None:
-        init()
+        # The first requests can arrive together on several threads: set up the database once.
+        with _init_lock:
+            if _Session is None:
+                init()
     return _Session()
