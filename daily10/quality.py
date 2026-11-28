@@ -64,7 +64,7 @@ class Verdict(BaseModel):
 
 
 JUDGE_PROMPT = """You are a senior examiner checking a written exam question and its marking scheme,
-written for engineering students. Use ONLY the lecture notes below, not outside knowledge.
+written for students. Use ONLY the lecture notes below, not outside knowledge.
 
 NOTES:
 {notes}

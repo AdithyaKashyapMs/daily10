@@ -42,9 +42,15 @@ class Subject(Base):
     name: Mapped[str] = mapped_column(String(200))
     department: Mapped[str] = mapped_column(String(64), default="")
     semester: Mapped[int] = mapped_column(Integer, default=0)
-    # Set by faculty: every enrolled student plans to this date (students can't get it wrong).
+    # Set by the teacher: every enrolled student plans to this date (students can't get it wrong).
     exam_date: Mapped[date | None] = mapped_column(Date)
-    created_by: Mapped[int | None] = mapped_column(Integer)              # faculty id of whoever created it
+    # The teacher who owns the course: only they can manage it (access.py).
+    created_by: Mapped[int | None] = mapped_column(Integer)
+    # Secret part of the join link (/join/<invite_code>). Courses are private: students can only
+    # enrol through this link, and the teacher can reset it to stop an old link working.
+    invite_code: Mapped[str | None] = mapped_column(String(32), unique=True)
+
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     topics: Mapped[list["Topic"]] = relationship(back_populates="subject", order_by="Topic.position")
@@ -260,7 +266,7 @@ class PastAnswer(Base):
 
 
 class Faculty(Base):
-    """A university staff account: uploads subjects and approves questions."""
+    """A teacher: a college lecturer or a private tutor. Creates courses, uploads notes, fixes questions."""
 
     __tablename__ = "faculty"
 
@@ -438,6 +444,8 @@ _ADDED_COLUMNS = [
     ("questions", "rubric", "JSON DEFAULT '[]'", None),
     ("questions", "model_answer", "TEXT DEFAULT ''", None),
     ("answer_log", "score", "FLOAT", None),
+    ("subjects", "invite_code", "VARCHAR(32)",
+     "CREATE UNIQUE INDEX IF NOT EXISTS ix_subjects_invite_code ON subjects (invite_code)"),
 ]
 
 
@@ -454,6 +462,9 @@ def _migrate(engine) -> None:
         # Multiple choice is gone (semester exams are written): retire those questions, so every
         # "approved" query only ever sees written ones. Their history stays for progress.
         conn.execute(text("UPDATE questions SET status = 'retired' WHERE kind = 'mcq' AND status != 'retired'"))
+        # Courses made before ownership (or from the CLI) belong to the first teacher account, so
+        # nobody loses access to them and no other teacher can manage them.
+        conn.execute(text("UPDATE subjects SET created_by = (SELECT MIN(id) FROM faculty) WHERE created_by IS NULL"))
 
 
 def session():

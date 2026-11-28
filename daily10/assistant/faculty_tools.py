@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from daily10 import insights, service
+from daily10 import access, insights, service
 from daily10.assistant import subagents
 from daily10.assistant.registry import Context, tool
 
@@ -23,8 +23,8 @@ class SubjectArg(BaseModel):
 
 @tool("list_subjects", F, label=lambda a: "Listing subjects")
 def list_subjects(ctx: Context, a) -> dict:
-    """Every subject with its code, name, department, semester and number of topics."""
-    return {"subjects": service.list_subjects()}
+    """The teacher's own courses with code, name and number of topics."""
+    return {"subjects": access.visible(ctx.owner_id or None, service.list_subjects())}
 
 
 @tool("subject_overview", F, SubjectArg, label=lambda a: f"Opening {a.subject.upper()}")
@@ -167,19 +167,15 @@ def run_ai_check(ctx: Context, a: SubjectArg) -> dict:
 
 
 class CreateSubjectArgs(BaseModel):
-    code: str = Field(min_length=2, max_length=32)
+    code: str = Field("", max_length=32, description="Optional short code; made from the name if empty")
     name: str = Field(min_length=2, max_length=200)
     department: str = ""
     semester: int = Field(0, ge=0, le=12)
 
 
-@tool("create_subject", F, CreateSubjectArgs, confirm=True, label=lambda a: f"Creating {a.code.upper()}",
-      summary=lambda a: f"Create subject {a.code.upper()} “{a.name}”")
+@tool("create_subject", F, CreateSubjectArgs, confirm=True, label=lambda a: f"Creating {a.code.upper() or a.name}",
+      summary=lambda a: f"Create the course “{a.name}”" + (f" ({a.code.upper()})" if a.code else ""))
 def create_subject(ctx: Context, a: CreateSubjectArgs) -> dict:
     """Create a new subject. Notes are uploaded on the subject's Upload page."""
-    try:
-        service.get_subject(a.code)
-        raise ValueError(f"{a.code.upper()} already exists.")
-    except service.NotFound:
-        s = service.create_subject(a.code, a.name, a.department, a.semester)
+    s = service.create_subject(a.code, a.name, a.department, a.semester, created_by=ctx.owner_id or None)
     return {"code": s.code, "name": s.name, "upload_page": f"/faculty/{s.code}/upload"}

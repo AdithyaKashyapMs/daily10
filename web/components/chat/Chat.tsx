@@ -330,7 +330,7 @@ export default function Chat({ role, name, compact = false, embedded = false, co
     if (ask) sendRef.current(ask.text);
   }, [ask]);
 
-  const title = role === "student" ? "Study Buddy" : "Faculty Copilot";
+  const title = role === "student" ? "Study Buddy" : "Teacher Copilot";
   const quick = embedded ? contextPrompts(context) : [];
   const first = name.split(" ")[0];
 
@@ -382,7 +382,7 @@ export default function Chat({ role, name, compact = false, embedded = false, co
                   {role === "student"
                     ? context
                       ? `I can see you're on "${context.topic}". Ask anything about it, or pick one below.`
-                      : "I explain topics, quiz you and plan your revision, all from your college's notes."
+                      : "I explain topics, quiz you and plan your revision, all from your teacher's notes."
                     : "I can review questions, report on your class and draft new questions, and I'll ask before changing anything."}
                 </p>
               </div>
@@ -461,7 +461,7 @@ export default function Chat({ role, name, compact = false, embedded = false, co
             : <button type="submit" disabled={!input.trim()} className="btn btn-primary h-12 w-12 !p-0" aria-label="Send"><Icon name="send" size={18} /></button>}
         </form>
         <p className="shrink-0 py-1.5 text-center text-xs text-muted">
-          {role === "student" ? "Answers come from your college's notes, with sources." : "Answers come from your notes, with sources. Changes always ask you first."}
+          {role === "student" ? "Answers come from your teacher's notes, with sources." : "Answers come from your notes, with sources. Changes always ask you first."}
         </p>
       </section>
     </div>

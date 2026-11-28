@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type Subject, type TopicRow } from "@/lib/api";
 import { useFaculty } from "@/lib/session";
 import FacultyShell from "@/components/FacultyShell";
+import InviteCard from "@/components/InviteCard";
 import Snappy from "@/components/Snappy";
 
 export default function SubjectTopics() {
@@ -61,6 +62,8 @@ export default function SubjectTopics() {
       </p>
       {error && <p className="alert alert-error mt-4">{error}</p>}
       {note && <p className="alert alert-ok mt-4">{note}</p>}
+
+      <InviteCard code={code} />
 
       <section className="sticker mt-6 flex flex-wrap items-end gap-3 p-4">
         <div className="min-w-0 flex-1">

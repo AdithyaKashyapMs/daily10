@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from daily10 import auth, service, student_auth
+from daily10 import access, auth, service, student_auth
 from daily10.web_session import FACULTY_COOKIE, STUDENT_COOKIE, bearer, resolve
 from daily10.assistant import Assistant, Context, store
 
@@ -162,8 +162,8 @@ def delete(conversation_id: str, ctx: Context = Depends(context)):
 @router.get("/starters")
 def starters(ctx: Context = Depends(context)):
     if ctx.role == "faculty":
-        # Their own subject with the most content, else any subject with content.
-        subjects = sorted(service.list_subjects(), key=lambda s: (s.get("created_by") != ctx.owner_id, -s["topics"]))
+        # Their own course with the most content.
+        subjects = sorted(access.visible(ctx.owner_id, service.list_subjects()), key=lambda s: -s["topics"])
         code = subjects[0]["code"] if subjects else "your subject"
         return [{k: v.replace("CC701", code) for k, v in s.items()} for s in STARTERS["faculty"]]
     return STARTERS["student"]

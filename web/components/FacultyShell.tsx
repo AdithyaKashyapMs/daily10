@@ -7,13 +7,13 @@ import { useFaculty } from "@/lib/session";
 export default function FacultyShell({ subject, children }: { subject?: string; children: React.ReactNode }) {
   const me = useFaculty();
   const common = [
-    { href: "/faculty", label: "All subjects" },
+    { href: "/faculty", label: "My courses" },
     { href: "/faculty/assistant", label: "✨ Copilot" },
   ];
   const subjectLinks = subject
     ? [
         { href: `/faculty/${subject}/class`, label: "Class: what needs you" },
-        { href: `/faculty/${subject}`, label: "Topics" },
+        { href: `/faculty/${subject}`, label: "Topics & invite" },
         { href: `/faculty/${subject}/upload`, label: "Upload & generate" },
         { href: `/faculty/${subject}/review`, label: "Review questions" },
       ]

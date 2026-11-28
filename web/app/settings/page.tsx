@@ -2,27 +2,19 @@
 
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { api, type Profile, type Subject } from "@/lib/api";
+import { api, type Profile } from "@/lib/api";
 import ExplainStylePicker from "@/components/ExplainStylePicker";
 import ThemePicker from "@/components/ThemePicker";
 import { clearStudent, useStudent } from "@/lib/session";
 import { Loading, StudentFrame } from "@/components/BottomNav";
 import PasswordInput from "@/components/PasswordInput";
 
-function inDays(n: number) {
-  const d = new Date();
-  d.setDate(d.getDate() + n);
-  return d.toISOString().slice(0, 10);
-}
-
 function SettingsInner() {
   const ready = useStudent();
   const router = useRouter();
   const welcome = useSearchParams()?.get("welcome") === "1";
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [pick, setPick] = useState("");
-  const [exam, setExam] = useState(inDays(90));
+  const [invite, setInvite] = useState("");
   const [time, setTime] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -31,12 +23,9 @@ function SettingsInner() {
   const load = useCallback(async () => {
     if (!ready) return;
     try {
-      const [p, s] = await Promise.all([api.profile(), api.subjects()]);
+      const p = await api.profile();
       setProfile(p);
       setTime(p.notify_time);
-      setSubjects(s);
-      const available = s.filter((x) => !p.subjects.some((e) => e.code === x.code));
-      setPick(available[0]?.code ?? "");
     } catch (e) {
       setError((e as Error).message);
     }
@@ -46,15 +35,11 @@ function SettingsInner() {
     load();
   }, [load]);
 
-  async function addSubject() {
-    if (!pick) return;
-    try {
-      await api.enroll(pick, subjects.find((x) => x.code === pick)?.exam_date ? undefined : exam);
-      setSaved("Subject added. Your plan starts today.");
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    }
+  // Accepts the code or the whole link a teacher shared ("https://…/join/AbC123…").
+  function openInvite(e: React.FormEvent) {
+    e.preventDefault();
+    const code = invite.trim().split("/join/").pop()?.split(/[?#/\s]/)[0] ?? "";
+    if (code) router.push(`/join/${encodeURIComponent(code)}`);
   }
 
   async function saveStyle(style: "simple" | "direct") {
@@ -107,55 +92,40 @@ function SettingsInner() {
   }
 
   if (!profile) return error ? <p className="alert alert-error">{error}</p> : <Loading label="Loading…" />;
-  const available = subjects.filter((x) => !profile.subjects.some((e) => e.code === x.code));
 
   return (
     <>
       {welcome && (
         <div className="sticker bg-mint-soft p-4">
           <p className="font-display text-xl font-extrabold">Welcome, {profile.name.split(" ")[0]}! 👋</p>
-          <p className="mt-1 font-semibold">On another phone, just log in with {profile.email ?? "your college email"} again.</p>
-          <p className="mt-1 font-semibold">Next: add your subjects and exam dates below.</p>
+          <p className="mt-1 font-semibold">On another phone, just log in with {profile.email ?? "your email"} again.</p>
+          <p className="mt-1 font-semibold">Next: open the invite link your teacher sent, or paste it below.</p>
         </div>
       )}
       {saved && <p className="alert alert-ok" role="status">{saved}</p>}
       {error && <p className="alert alert-error">{error}</p>}
 
       <section className="sticker flex flex-col gap-3 p-5">
-        <h2 className="font-display text-2xl font-extrabold">My subjects</h2>
+        <h2 className="font-display text-2xl font-extrabold">My courses</h2>
         {profile.subjects.length === 0 && <p className="font-semibold text-ink-soft">None yet.</p>}
         {profile.subjects.map((s) => (
           <div key={s.code} className="sticker-flat flex items-baseline justify-between gap-3 bg-sky-soft px-3 py-2 font-bold">
             <span>{s.name}</span>
             <span className="shrink-0 text-xs text-ink-soft">
               exam {new Date(s.exam_date + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short" })}
-              {s.exam_set_by_faculty ? " · set by your faculty" : ""}
+              {s.exam_set_by_faculty ? " · set by your teacher" : ""}
             </span>
           </div>
         ))}
-        {available.length > 0 ? (
-          <div className="flex flex-col gap-2 pt-1">
-            <label htmlFor="subject" className="label">Add a subject</label>
-            <select id="subject" value={pick} onChange={(e) => setPick(e.target.value)} className="input">
-              {available.map((s) => (
-                <option key={s.code} value={s.code}>{s.code} · {s.name}</option>
-              ))}
-            </select>
-            {subjects.find((x) => x.code === pick)?.exam_date ? (
-              <p className="font-semibold text-ink-soft">
-                Exam on {new Date(subjects.find((x) => x.code === pick)!.exam_date + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "long" })} (set by your faculty).
-              </p>
-            ) : (
-              <>
-                <label htmlFor="exam" className="label">Exam date</label>
-                <input id="exam" type="date" min={inDays(1)} value={exam} onChange={(e) => setExam(e.target.value)} className="input" />
-              </>
-            )}
-            <button onClick={addSubject} disabled={!pick} className="btn btn-primary btn-block">Add subject</button>
+        <form onSubmit={openInvite} className="flex flex-col gap-2 pt-1">
+          <label htmlFor="invite" className="label">Join a course</label>
+          <div className="flex gap-2">
+            <input id="invite" value={invite} onChange={(e) => setInvite(e.target.value)} className="input min-w-0 flex-1"
+              placeholder="Paste your teacher's link or code" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+            <button type="submit" disabled={!invite.trim()} className="btn btn-primary">Open</button>
           </div>
-        ) : (
-          <p className="font-semibold text-ink-soft">{subjects.length ? "You've added every available subject." : "No subjects yet: your faculty adds them."}</p>
-        )}
+          <p className="hint">Courses are private: your teacher shares a link to join theirs.</p>
+        </form>
       </section>
 
       <section className="sticker flex flex-col gap-3 p-5">

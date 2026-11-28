@@ -226,7 +226,11 @@ def test_unapproved_questions_are_never_shown():
 def test_reports_count_once_per_student_and_two_pull_the_question():
     make_subject()
     qid = service.list_questions("CS501", "approved")[0]["id"]
-    a, b = service.register_student("A"), service.register_student("B")
+    a, b, outsider = (service.register_student(n) for n in ("A", "B", "C"))
+    for st in (a, b):
+        service.enroll(st.code, "CS501", exam_date=date.today() + timedelta(days=60))
+    with pytest.raises(service.NotFound):                       # not in the course: can't report its questions
+        service.report_question(qid, student_id=outsider.id)
     assert service.report_question(qid, "answer is B", student_id=a.id) == {"reports": 1, "hidden": False}
     assert service.report_question(qid, student_id=a.id)["reports"] == 1         # same student again: no change
     q = next(q for q in service.list_questions("CS501") if q["id"] == qid)
@@ -337,8 +341,8 @@ def test_api_student_flow_and_admin_key(monkeypatch):
     make_subject()
     client = TestClient(main.app)
     me_auth = sign_in(client, monkeypatch)
-    assert client.post("/study/students/me/enroll", headers=me_auth,
-                       json={"subject_code": "CS501", "exam_date": str(date.today() + timedelta(days=60))}).status_code == 200
+    assert client.post("/study/students/me/join", headers=me_auth,
+                       json={"invite_code": service.invite_code("CS501"), "exam_date": str(date.today() + timedelta(days=60))}).status_code == 200
     today = client.get("/study/students/me/today", headers=me_auth).json()
     qid = today["questions"][0]["id"]
     assert client.post("/study/students/me/answers", headers=me_auth, json={"question_id": qid}).status_code == 422  # blank

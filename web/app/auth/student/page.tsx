@@ -9,7 +9,7 @@ import AuthShell from "@/components/AuthShell";
 import PasswordInput from "@/components/PasswordInput";
 import ExplainStylePicker from "@/components/ExplainStylePicker";
 
-// Students log in with their college email and a password. The API sets an httpOnly session
+// Students log in with their email and a password. The API sets an httpOnly session
 // cookie for this device. "Forgot password?" emails a reset link (also how accounts made before
 // passwords existed set their first one).
 const LAST_EMAIL = "daily10.lastEmail"; // convenience only: prefill on this device
@@ -20,7 +20,11 @@ type Mode = "login" | "register" | "forgot" | "profile";
 function StudentLogin() {
   const router = useRouter();
   const params = useSearchParams();
-  const [mode, setMode] = useState<Mode>(params?.get("step") === "profile" ? "profile" : "login");
+  const step = params?.get("step") ?? params?.get("mode");
+  const [mode, setMode] = useState<Mode>(step === "profile" ? "profile" : step === "register" ? "register" : "login");
+  // Back to the invite link that sent them here (only our own /join/ pages: never an outside URL).
+  const nextParam = params?.get("next") ?? "";
+  const next = /^\/join\/[\w-]+$/.test(nextParam) ? nextParam : null;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -70,7 +74,7 @@ function StudentLogin() {
         rememberEmail();
         markStudent();
         if (res.needs_profile) switchTo("profile");
-        else router.replace("/home");
+        else router.replace(next ?? "/home");
       });
     } else if (mode === "register") {
       run(async () => {
@@ -78,7 +82,7 @@ function StudentLogin() {
         if (style) await api.updateProfile({ explain_style: style }).catch(() => {});
         rememberEmail();
         markStudent();
-        router.replace("/settings?welcome=1");
+        router.replace(next ?? "/settings?welcome=1");
       });
     } else if (mode === "forgot") {
       run(async () => {
@@ -88,14 +92,14 @@ function StudentLogin() {
     } else {
       run(async () => {
         await api.updateProfile({ name: name.trim(), notify_time: time, ...(style ? { explain_style: style } : {}) });
-        router.replace("/settings?welcome=1");
+        router.replace(next ?? "/settings?welcome=1");
       });
     }
   };
 
   const titles: Record<Mode, [string, string, string]> = {
-    login: ["Student login", "Use your college email and password.", "Ten minutes a day. Deal?"],
-    register: ["Create your account", "Use your college email.", "Welcome aboard!"],
+    login: ["Student login", "Use your email and password.", "Ten minutes a day. Deal?"],
+    register: ["Create your account", next ? "Then you'll join your teacher's course." : "Your teacher will send you a link to join their course.", "Welcome aboard!"],
     forgot: ["Forgot password?", "We'll email you a link to set a new one.", "Happens to everyone!"],
     profile: ["One last thing", "So we know what to call you, and when to remind you.", "Nice to meet you!"],
   };
@@ -103,7 +107,7 @@ function StudentLogin() {
 
   const emailField = (
     <div>
-      <label htmlFor="s-email" className="label">College email</label>
+      <label htmlFor="s-email" className="label">Email</label>
       <input
         id="s-email"
         type="email"
@@ -117,7 +121,7 @@ function StudentLogin() {
         spellCheck={false}
         inputMode="email"
         className="input"
-        placeholder="you@college.edu"
+        placeholder="you@example.com"
       />
     </div>
   );
@@ -140,7 +144,7 @@ function StudentLogin() {
       <div>
         <label htmlFor="s-time" className="label">Remind me every day at</label>
         <input id="s-time" type="time" value={time} onChange={(e) => setTime(e.target.value)} required className="input" />
-        <p className="hint">Pick a time you&apos;re usually free: after college, after dinner…</p>
+        <p className="hint">Pick a time you&apos;re usually free: after school or college, after dinner…</p>
       </div>
       {styleField}
     </>
@@ -218,8 +222,8 @@ function StudentLogin() {
 
       {mode !== "profile" && (
         <p className="mt-5 text-center font-semibold text-ink-soft">
-          Faculty?{" "}
-          <Link href="/auth/faculty" className="font-extrabold text-brand underline decoration-2 underline-offset-2">University login</Link>
+          Teaching?{" "}
+          <Link href="/auth/faculty" className="font-extrabold text-brand underline decoration-2 underline-offset-2">Teacher login</Link>
         </p>
       )}
     </AuthShell>

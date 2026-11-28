@@ -12,8 +12,8 @@ const SCENES: { pose: SnappyPose; block: string; step: string; title: string; te
     pose: "papers",
     block: "block-sky",
     step: "1",
-    title: "Your college uploads the syllabus",
-    text: "Faculty add the notes and past papers once. They're split into small daily topics, with questions checked against the notes.",
+    title: "Your teacher shares the course",
+    text: "Your lecturer or tutor uploads the notes and past papers once and sends you a link. The notes become small daily topics, with questions checked against them.",
   },
   {
     pose: "book",
@@ -35,7 +35,7 @@ const FEATURES: { pose: SnappyPose; title: string; text: string; tint: string }[
   {
     pose: "shield",
     title: "From your own notes",
-    text: "Every question quotes the page it came from, and faculty approve it before you see it.",
+    text: "Every marking point is backed by a quote from your notes, or the question doesn't reach you. Your teacher can fix any of them.",
     tint: "bg-mint-soft",
   },
   {
@@ -65,7 +65,7 @@ export default function HomePage() {
       <section className="border-b border-line bg-gradient-to-b from-brand-soft/70 to-white">
         <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 py-14 sm:px-6 md:grid-cols-[1.15fr_1fr] md:py-24">
           <div>
-            <span className="chip mb-6 bg-surface">For every semester · every subject · every student</span>
+            <span className="chip mb-6 bg-surface">For college courses · school subjects · tuition classes</span>
             <h1 className="font-display text-5xl font-semibold leading-[1.05] tracking-tight sm:text-6xl">
               Ten minutes a day.
               <br />
@@ -73,11 +73,11 @@ export default function HomePage() {
             </h1>
             <p className="mt-6 max-w-xl text-lg leading-relaxed text-ink-soft">
               Most of us study in the last five days before an exam. Daily 10 spreads your whole syllabus across the
-              semester, in ten-minute sessions built from your own college notes and past papers.
+              term, in ten-minute sessions built from your own teacher&apos;s notes and past papers.
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <Link href="/auth/student" className="btn btn-primary btn-lg">I&apos;m a student</Link>
-              <Link href="/auth/faculty" className="btn btn-white btn-lg">I&apos;m faculty</Link>
+              <Link href="/auth/faculty" className="btn btn-white btn-lg">I&apos;m a teacher</Link>
             </div>
           </div>
 
@@ -139,14 +139,14 @@ export default function HomePage() {
           <div className="flex-1">
             <h2 className="font-display text-3xl font-semibold tracking-tight">Teaching a subject?</h2>
             <p className="mt-2 max-w-xl text-paper/70">
-              Upload your notes and past papers once. Review the questions. Every student in your class gets a plan.
+              Lecturer, school teacher or private tutor: upload your notes once and share a link. Every student who joins gets a daily plan.
             </p>
           </div>
-          <Link href="/auth/faculty" className="btn btn-lg bg-paper text-ink hover:bg-paper/90">Faculty login</Link>
+          <Link href="/auth/faculty" className="btn btn-lg bg-paper text-ink hover:bg-paper/90">Teacher login</Link>
         </div>
       </section>
 
-      <footer className="mx-auto max-w-6xl px-4 pb-10 text-sm text-muted sm:px-6">Daily 10 · ten minutes a day, built from your college&apos;s notes.</footer>
+      <footer className="mx-auto max-w-6xl px-4 pb-10 text-sm text-muted sm:px-6">Daily 10 · ten minutes a day, built from your teacher&apos;s notes.</footer>
     </div>
   );
 }

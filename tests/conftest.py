@@ -29,3 +29,14 @@ def answer(student_code: str, question_id: int, right: bool = True, day=None, re
 
     return service.submit_answer(student_code, question_id, "my answer", day, retry=retry,
                                  covered=list(range(20)) if right else [])
+
+
+def trusted_client(monkeypatch):
+    """A test client acting as a trusted script (STUDY_ADMIN_KEY): reaches every course, like the CLI.
+    Tests of who-may-touch-what sign in as real teachers instead (test_courses_and_invites.py)."""
+    from fastapi.testclient import TestClient
+
+    from daily10 import main
+
+    monkeypatch.setenv("STUDY_ADMIN_KEY", "test-admin-key")
+    return TestClient(main.app, headers={"X-Admin-Key": "test-admin-key"})

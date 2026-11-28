@@ -107,7 +107,7 @@ export default function PaperQuestion() {
 
       {!paper.answer && (
         <div className="sticker p-4">
-          <p className="font-semibold">{paper.pending ? "Your faculty is checking the model answer for this one." : "No model answer for this question yet."}</p>
+          <p className="font-semibold">{paper.pending ? "Your teacher is checking the model answer for this one." : "No model answer for this question yet."}</p>
           {saved && saved.key_points.length > 0 ? (
             <>
               <p className="mt-2 text-sm text-ink-soft">Meanwhile, a good answer covers these points from your notes:</p>

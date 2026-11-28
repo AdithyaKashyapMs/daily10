@@ -202,6 +202,10 @@ export type StudentDetail = {
 };
 export type LibraryTopic = { id: number; number: number; title: string; summary: string; exam_weight: number; learned_on: string | null; next: boolean };
 export type LibrarySubject = { code: string; name: string; topics: LibraryTopic[] };
+/** What a student sees on an invite link before joining. */
+export type CourseInvite = { code: string; name: string; teacher: string | null; topics: number; exam_date: string | null };
+/** A course's join link, for the teacher to share. */
+export type Invite = { code: string; invite_code: string; url: string };
 export type TopicPage = {
   id: number; number: number; of: number; subject: string; subject_code: string; title: string; summary: string;
   key_points: string[]; simple: SimpleLayer | null; source: string; notes: string; exam_weight: number;
@@ -331,7 +335,9 @@ async function call<T>(method: string, path: string, body?: unknown, role?: "stu
     if (res.status === 401 && role && typeof window !== "undefined") {
       if (role === "student") clearStudent();
       else clearFaculty();
-      window.location.replace(role === "student" ? "/auth/student" : "/auth/faculty");
+      // From an invite link, come back to it after signing in.
+      const back = window.location.pathname.startsWith("/join/") ? `?next=${encodeURIComponent(window.location.pathname)}` : "";
+      window.location.replace(role === "student" ? `/auth/student${back}` : "/auth/faculty");
     }
     if (res.status === 429) detail = detail || "Too many attempts. Please wait a few minutes.";
     throw new ApiError(res.status, detail || `Request failed (${res.status})`);
@@ -362,8 +368,10 @@ export const api = {
   updateProfile: (b: { name?: string; notify_time?: string; explain_style?: "simple" | "direct"; email_reminders?: boolean }) =>
     student("PATCH", "/students/me", b),
   updateReminder: (notify_time: string) => student("PATCH", "/students/me", { notify_time }),
-  subjects: () => call<Subject[]>("GET", "/subjects"),
-  enroll: (subject_code: string, exam_date?: string) => student("POST", "/students/me/enroll", { subject_code, exam_date }),
+  // Courses are private: a student gets in only through the teacher's invite link (/join/<code>).
+  joinInfo: (invite: string) => call<CourseInvite>("GET", `/join/${encodeURIComponent(invite)}`),
+  join: (invite_code: string, exam_date?: string) => student<CourseInvite>("POST", "/students/me/join", { invite_code, exam_date }),
+  setMyExamDate: (subject_code: string, exam_date: string) => student("POST", "/students/me/enroll", { subject_code, exam_date }),
   today: () => student<Session>("GET", "/students/me/today"),
   answer: (question_id: number, text: string, retry = false) =>
     student<AnswerReply>("POST", "/students/me/answers", { question_id, text, retry }),
@@ -392,12 +400,16 @@ export const api = {
   pastPaper: (id: number) => student<PastPaper>("GET", `/students/me/past-papers/${id}`),
 
   // Faculty
+  signupInfo: () => call<{ code_required: boolean }>("GET", "/faculty/signup"),
   facultyRegister: (b: { name: string; email: string; password: string; department: string; invite_code: string }) =>
     call<{ faculty: FacultyInfo }>("POST", "/faculty/register", b),
   facultyLogin: (email: string, password: string) => call<{ faculty: FacultyInfo }>("POST", "/faculty/login", { email, password }),
   facultyLogout: () => call("POST", "/faculty/logout"),
-  createSubject: (b: { code: string; name: string; department: string; semester: number; exam_date?: string | null }) =>
+  subjects: () => faculty<Subject[]>("GET", "/subjects"),
+  createSubject: (b: { code: string; name: string; exam_date?: string | null }) =>
     faculty<{ code: string; name: string }>("POST", "/subjects", b),
+  invite: (code: string) => faculty<Invite>("GET", `/subjects/${code}/invite`),
+  resetInvite: (code: string) => faculty<Invite>("POST", `/subjects/${code}/invite/reset`),
   setExamDate: (code: string, exam_date: string | null) => faculty("PATCH", `/subjects/${code}`, { exam_date }),
   insights: (code: string) => faculty<ClassInsights>("GET", `/subjects/${code}/insights`),
   approveChecked: (code: string) => faculty<{ approved: number[] }>("POST", `/subjects/${code}/approve-checked`),
@@ -420,7 +432,7 @@ export const api = {
   generate: (code: string, limit: number) => faculty<GenerateStats>("POST", `/subjects/${code}/generate?limit=${limit}`),
   check: (code: string) =>
     faculty<{ checked: number; passed: number; flagged: number; errors: number }>("POST", `/subjects/${code}/check`),
-  topics: (code: string) => call<TopicRow[]>("GET", `/subjects/${code}/topics`),
+  topics: (code: string) => faculty<TopicRow[]>("GET", `/subjects/${code}/topics`),
   questions: (code: string, status?: string) =>
     faculty<ReviewQuestion[]>("GET", `/subjects/${code}/questions${status ? `?status=${status}` : ""}`),
   setStatus: (id: number, status: "approved" | "rejected" | "draft") => faculty("POST", `/questions/${id}/status`, { status }),

@@ -13,6 +13,7 @@ from daily10.db import (
     AnswerLog,
     DailySession,
     Enrollment,
+    Faculty,
     PastAnswer,
     PastQuestion,
     Question,
@@ -37,16 +38,67 @@ class NotFound(LookupError):
     pass
 
 
-# --- Faculty / admin: content ------------------------------------------------------------
+# --- Teachers: courses ---------------------------------------------------------------------
 
-def create_subject(code: str, name: str, department: str = "", semester: int = 0,
+def _code_from_name(name: str) -> str:
+    """A short unique code when the teacher doesn't give one: "Class 8 Maths" -> "C8M-4K7Q"."""
+    import re
+
+    words = re.findall(r"[A-Za-z0-9]+", name)
+    stem = "".join(w[0] for w in words)[:6].upper() or "COURSE"
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O or 1/I: codes get read aloud
+    return f"{stem}-{''.join(secrets.choice(alphabet) for _ in range(4))}"
+
+
+def create_subject(code: str | None, name: str, department: str = "", semester: int = 0,
                    created_by: int | None = None, exam_date: date | None = None) -> Subject:
+    """A new course. Codes are unique across every teacher; with no code, one is made from the name."""
+    code = (code or "").strip().upper() or _code_from_name(name)
     with db.session() as s:
-        subject = Subject(code=code.strip().upper(), name=name.strip(), department=department, semester=semester,
+        if s.scalar(select(Subject.id).where(Subject.code == code)):
+            raise ValueError(f"The code {code} is already taken. Pick another, or leave it empty for one to be made.")
+        subject = Subject(code=code, name=name.strip(), department=department, semester=semester,
                           created_by=created_by, exam_date=exam_date)
         s.add(subject)
         s.commit()
         return subject
+
+
+def invite_code(subject_code: str, reset: bool = False) -> str:
+    """The course's join code, made on first use. reset=True makes a new one: old links stop working."""
+    subject = get_subject(subject_code)
+    with db.session() as s:
+        sub = s.get(Subject, subject.id)
+        if reset or not sub.invite_code:
+            sub.invite_code = secrets.token_urlsafe(9)   # 12 characters, about 72 bits: can't be guessed
+            s.commit()
+        return sub.invite_code
+
+
+def course_for_invite(invite: str) -> dict:
+    """What a student sees before joining: the course and who teaches it. Nothing else is shown."""
+    with db.session() as s:
+        sub = s.scalar(select(Subject).where(Subject.invite_code == (invite or "").strip())) if invite else None
+        if sub is None:
+            raise NotFound("This invite link isn't valid. Ask your teacher for a new one.")
+        teacher = s.get(Faculty, sub.created_by) if sub.created_by else None
+        topics = s.scalar(select(func.count(Topic.id)).where(Topic.subject_id == sub.id))
+        return {"code": sub.code, "name": sub.name, "teacher": teacher.name if teacher else None,
+                "topics": topics, "exam_date": sub.exam_date.isoformat() if sub.exam_date else None}
+
+
+def join(student_code: str, invite: str, exam_date: date | None = None) -> dict:
+    """Enrol a student through a teacher's invite link (the only way into a course)."""
+    course = course_for_invite(invite)
+    enroll(student_code, course["code"], exam_date)
+    return course
+
+
+def is_enrolled(student_code: str, subject_code: str) -> bool:
+    student, subject = get_student(student_code), get_subject(subject_code)
+    with db.session() as s:
+        return s.scalar(select(Enrollment.id).where(Enrollment.student_id == student.id,
+                                                    Enrollment.subject_id == subject.id)) is not None
 
 
 def get_subject(code: str) -> Subject:
@@ -429,6 +481,16 @@ def _enrolled_subject_ids(s, student: Student) -> list[int]:
     return list(s.scalars(select(Enrollment.subject_id).where(Enrollment.student_id == student.id)))
 
 
+def _require_enrolled(s, student: Student, subject_id: int, not_found: str) -> None:
+    """Courses are private: a student sees only the courses they joined. Anything else is "not found"."""
+    if subject_id not in _enrolled_subject_ids(s, student):
+        raise NotFound(not_found)
+
+
+def _question_subject_id(s, q: Question) -> int:
+    return s.get(Topic, q.topic_id).subject_id
+
+
 def past_papers(student_code: str) -> list[dict]:
     """
     Past exam questions for the student's subjects, in syllabus order, one entry per distinct
@@ -640,6 +702,7 @@ def report_question(question_id: int, reason: str = "", student_id: int | None =
         if not q:
             raise NotFound(f"No question {question_id}")
         if student_id is not None:
+            _require_enrolled(s, s.get(Student, student_id), _question_subject_id(s, q), f"No question {question_id}")
             if s.scalar(select(QuestionReport).where(QuestionReport.student_id == student_id,
                                                      QuestionReport.question_id == q.id)):
                 return {"reports": q.reports, "hidden": q.status != "approved"}
@@ -730,7 +793,7 @@ def enroll(student_code: str, subject_code: str, exam_date: date | None = None, 
     student, subject = get_student(student_code), get_subject(subject_code)
     exam_date = subject.exam_date or exam_date
     if exam_date is None:
-        raise ValueError("Pick your exam date: your faculty hasn't set one for this subject.")
+        raise ValueError("Pick your exam date: your teacher hasn't set one for this course.")
     with db.session() as s:
         existing = s.scalar(select(Enrollment).where(Enrollment.student_id == student.id,
                                                      Enrollment.subject_id == subject.id))
@@ -941,6 +1004,7 @@ def choose_subject(student_code: str, subject_code: str, today: date | None = No
     student = get_student(student_code)
     subject = get_subject(subject_code)
     with db.session() as s:
+        _require_enrolled(s, student, subject.id, f"No subject {subject_code}")
         session = s.scalar(select(DailySession).where(DailySession.student_id == student.id, DailySession.day == today))
         if session is not None:
             ids = [i["id"] for i in session.plan["questions"]]
@@ -1018,6 +1082,7 @@ def extra_practice(student_code: str, kind: str, today: date | None = None, subj
         plans = _subject_plans(s, student)
         if subject_code:
             wanted = get_subject(subject_code).id
+            _require_enrolled(s, student, wanted, f"No subject {subject_code}")
             plans = [p for p in plans if p.subject_id == wanted]
             if not plans:
                 raise NotFound("You're not enrolled in that subject.")
@@ -1047,6 +1112,7 @@ def save_outline(student_code: str, past_question_id: int, text: str) -> dict:
         past = s.get(PastQuestion, past_question_id)
         if past is None:
             raise NotFound(f"No past question {past_question_id}")
+        _require_enrolled(s, student, past.subject_id, f"No past question {past_question_id}")
         row = s.scalar(select(PastAnswer).where(PastAnswer.student_id == student.id,
                                                 PastAnswer.past_question_id == past.id))
         if row is None:
@@ -1091,6 +1157,7 @@ def submit_answer(student_code: str, question_id: int, text: str | None = None, 
         q = s.get(Question, question_id)
         if q is None or q.kind != "written":
             raise NotFound(f"No question {question_id}")
+        _require_enrolled(s, student, _question_subject_id(s, q), f"No question {question_id}")
         rubric = q.rubric or []
         text = (text or "").strip()
         if covered is not None or partly is not None:

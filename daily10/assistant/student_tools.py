@@ -88,13 +88,6 @@ def study_plan(ctx: Context, a: SubjectArg) -> dict:
     }
 
 
-@tool("browse_subjects", S, label=lambda a: "Listing subjects you can add")
-def list_subjects(ctx: Context, a) -> dict:
-    """Every subject the college offers in Daily 10 (to enroll in one)."""
-    mine = set(enrolled_subjects(ctx.student_code))
-    return {"subjects": [s | {"enrolled": s["code"] in mine} for s in service.list_subjects()]}
-
-
 class QuizArgs(BaseModel):
     subject: str | None = Field(None, description="Subject code; omit for any of the student's subjects")
     topic_id: int | None = None
@@ -205,20 +198,39 @@ def set_reminder_time(ctx: Context, a: ReminderArgs) -> dict:
     return {"ok": True, "reminder_time": a.time}
 
 
-class EnrollArgs(BaseModel):
-    subject_code: str
+class JoinArgs(BaseModel):
+    invite_code: str = Field(min_length=4, max_length=64,
+                             description="The code from the teacher's invite link (the part after /join/)")
+    exam_date: date | None = Field(None, description="YYYY-MM-DD; only needed if the teacher hasn't set one")
+
+
+@tool("join_course", S, JoinArgs, confirm=True, label=lambda a: "Joining a course",
+      summary=lambda a: "Join the course from your teacher's invite"
+                        + (f", exam on {a.exam_date:%d %b %Y}" if a.exam_date else ""))
+def join_course(ctx: Context, a: JoinArgs) -> dict:
+    """Join a course with the invite code a teacher shared (courses are private: this is the only
+    way in). The daily plan is built around the exam date."""
+    if a.exam_date and a.exam_date <= config.local_today():
+        raise ValueError("The exam date must be in the future.")
+    course = service.join(ctx.student_code, a.invite_code, a.exam_date)
+    return {"ok": True, "joined": course["name"], "subject": course["code"], "teacher": course["teacher"]}
+
+
+class ExamDateArgs(BaseModel):
+    subject: str = Field(description="Code of a course the student has joined")
     exam_date: date = Field(description="YYYY-MM-DD")
 
 
-@tool("enroll_subject", S, EnrollArgs, confirm=True,
-      label=lambda a: f"Adding {a.subject_code.upper()}",
-      summary=lambda a: f"Add {a.subject_code.upper()} with the exam on {a.exam_date:%d %b %Y}")
-def enroll_subject(ctx: Context, a: EnrollArgs) -> dict:
-    """Add a subject (or change its exam date). The daily plan is rebuilt around the exam date."""
+@tool("set_exam_date", S, ExamDateArgs, confirm=True, label=lambda a: f"Moving your {a.subject.upper()} exam date",
+      summary=lambda a: f"Set your {a.subject.upper()} exam to {a.exam_date:%d %b %Y}")
+def set_exam_date(ctx: Context, a: ExamDateArgs) -> dict:
+    """Change the exam date of one of the student's courses (when the teacher hasn't fixed it)."""
+    if a.subject.strip().upper() not in enrolled_subjects(ctx.student_code):
+        raise PermissionError(f"{a.subject.upper()} isn't one of your courses.")
     if a.exam_date <= config.local_today():
         raise ValueError("The exam date must be in the future.")
-    service.enroll(ctx.student_code, a.subject_code, a.exam_date)
-    return {"ok": True, "subject": a.subject_code.upper(), "exam_date": a.exam_date.isoformat()}
+    service.enroll(ctx.student_code, a.subject, a.exam_date)
+    return {"ok": True, "subject": a.subject.upper(), "exam_date": a.exam_date.isoformat()}
 
 
 class ReportArgs(BaseModel):
@@ -227,8 +239,8 @@ class ReportArgs(BaseModel):
 
 
 @tool("report_question", S, ReportArgs, confirm=True, label=lambda a: f"Reporting question {a.question_id}",
-      summary=lambda a: f"Tell your faculty question {a.question_id} looks wrong: “{a.reason}”")
+      summary=lambda a: f"Tell your teacher question {a.question_id} looks wrong: “{a.reason}”")
 def report_question(ctx: Context, a: ReportArgs) -> dict:
-    """Report a question that looks wrong. Faculty see it first in their review list."""
+    """Report a question that looks wrong. The teacher sees it first in their review list."""
     out = service.report_question(a.question_id, reason=a.reason, student_id=_student(ctx).id)
     return {"ok": True, "question_id": a.question_id, **out}

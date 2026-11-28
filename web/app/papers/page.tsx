@@ -62,7 +62,7 @@ export default function Papers() {
         <div className="sticker flex flex-col items-center gap-3 p-8 text-center">
           <Snappy pose="papers" size={100} />
           <p className="font-semibold">No past papers for {current.name} yet</p>
-          <p className="text-sm text-ink-soft">They appear here once your faculty uploads them.</p>
+          <p className="text-sm text-ink-soft">They appear here once your teacher uploads them.</p>
         </div>
       )}
 

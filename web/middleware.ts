@@ -27,7 +27,8 @@ export function middleware(req: NextRequest) {
   }
   // Already signed in: skip the login screen (but let a new student finish their profile).
   if (pathname === "/auth/student" && has(STUDENT_COOKIE) && !search.includes("step=profile")) {
-    return to("/home");
+    const next = req.nextUrl.searchParams.get("next") ?? "";
+    return to(/^\/join\/[\w-]+$/.test(next) ? next : "/home");   // back to an invite link, never elsewhere
   }
   if (pathname === "/auth/faculty" && has(FACULTY_COOKIE)) {
     return to("/faculty");

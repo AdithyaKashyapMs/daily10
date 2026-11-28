@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from daily10 import generate, service
-from tests.conftest import fresh_database
+from tests.conftest import fresh_database, trusted_client
 from tests.test_study import NOTES, FakeLLM
 
 TODAY = date.today()
@@ -168,7 +168,7 @@ def test_api_model_answers(monkeypatch):
 
     setup()
     monkeypatch.setattr(llm_module, "get_json_llm", lambda *a, **k: AnswerLLM())
-    c = TestClient(main.app)
+    c = trusted_client(monkeypatch)
     assert c.post("/study/subjects/CS501/model-answers/generate").json()["model_answers"] == 2
     drafts = c.get("/study/subjects/CS501/model-answers?status=draft").json()
     pid = drafts[0]["id"]
@@ -178,7 +178,7 @@ def test_api_model_answers(monkeypatch):
     assert c.post(f"/study/past-questions/{pid}/model-answer/regenerate").json()["status"] == "draft"
 
     c.post("/study/students/auth/register", json={"email": "asha@x.in", "name": "Asha", "password": "a-good-password"})
-    c.post("/study/students/me/enroll", json={"subject_code": "CS501", "exam_date": str(TODAY + timedelta(days=60))}, headers=CSRF)
+    c.post("/study/students/me/join", json={"invite_code": service.invite_code("CS501"), "exam_date": str(TODAY + timedelta(days=60))}, headers=CSRF)
     papers = c.get("/study/students/me/past-papers").json()
     assert papers[0]["code"] == "CS501" and len(papers[0]["questions"]) == 2
     assert c.get(f"/study/students/me/past-papers/{pid}").json()["pending"] is True

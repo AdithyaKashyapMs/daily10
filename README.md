@@ -1,16 +1,21 @@
 # Daily 10
 
-**Ten minutes a day, all semester. No panic before exams.**
+**Ten minutes a day, all term. No panic before exams.**
 
-Most engineering students study in the last few days before an exam. Daily 10 spreads the
-syllabus over the whole semester: one short topic and a written answer or two a day, with a
-reminder at the time the student picks. Semester exams are written, so practice is written:
-students answer from memory in exam style, are marked point by point against a marking scheme
-from the college's own notes, and rewrite what they missed. No faculty review is needed.
+Most students study in the last few days before an exam. Daily 10 spreads the syllabus over the
+whole term: one short topic and a written answer or two a day, with a reminder at the time the
+student picks. Exams are written, so practice is written: students answer from memory in exam
+style, are marked point by point against a marking scheme from their teacher's own notes, and
+rewrite what they missed.
+
+It works for any teacher: a college lecturer, a school teacher or a private tutor. A teacher
+creates a course, uploads their notes and shares an invite link; students join through the link.
 
 ## How it works
 
-**Faculty, once per subject** (upload and press Generate; that's it)
+**Teachers, once per course** (upload, press Generate, share the link)
+0. Sign up (open to anyone) and create a course. It gets an **invite link**; students who open it
+   sign up and join. Courses are private: there is no course list to browse.
 1. Upload lecture notes → split into daily topics in syllabus order.
 2. Upload past papers → each exam question is matched to a topic (BM25), giving "asked N times" per topic.
 3. Generate → for each topic, an LLM writes a summary, key points and four **written exam
@@ -168,10 +173,12 @@ uvicorn daily10.main:app --port 8000      # API
 cd web && npm install && npm run dev      # web app on http://localhost:3000
 ```
 
-Students sign up and log in with their college email and a password. Locally, without
-`SMTP_HOST`, password-reset links are printed in the API's terminal instead of emailed.
+Teachers sign up at `/auth/faculty`, create a course and share its invite link (Topics & invite
+page). Students sign up with any email and a password, then join through the link. Locally,
+without `SMTP_HOST`, password-reset links are printed in the API's terminal instead of emailed.
 
-Set up a subject from the terminal (or the faculty pages in the web app):
+Set up a course from the terminal (or the teacher pages in the web app). Courses made from the
+CLI belong to the first teacher account:
 
 ```bash
 python -m daily10.cli create-subject CC701 "Cloud Computing" --dept CSE --sem 7
@@ -190,14 +197,40 @@ SMTP; without `SMTP_HOST` the emails are only logged. Students can switch remind
 
 Next.js in [`web/`](web/), styled like EventSnap (sticker cards, colour blocks, the Snappy
 mascot). Two logins:
-- **Students** (mobile-first, installable PWA): college email + password (8+ characters,
-  scrypt-hashed). Only addresses on `STUDY_STUDENT_EMAIL_DOMAINS` are accepted. "Forgot
+- **Students** (mobile-first, installable PWA): email + password (8+ characters, scrypt-hashed).
+  Any email works; a college can limit sign-up to its own domain with
+  `STUDY_STUDENT_EMAIL_DOMAINS`. "Forgot
   password?" emails a single-use reset link (30 minutes) and signs out other devices. Each device
   gets its own session (stored only as a hash); "log out on all my devices" revokes them all.
-- **Faculty**: email + password; registering needs the university invite code `STUDY_ADMIN_KEY`;
-  scrypt-hashed passwords, expiring tokens stored only as hashes.
+- **Teachers**: email + password, open sign-up (an institution can require a sign-up code by
+  setting `STUDY_ADMIN_KEY`); scrypt-hashed passwords, expiring tokens stored only as hashes.
 
-"Today" is computed in the college's timezone (`STUDY_TIMEZONE`, default Asia/Kolkata), not the
+### Courses, teachers and invites
+
+Anyone can sign up as a teacher, so the server holds many teachers' private courses side by side.
+One rule decides who may touch what ([`access.py`](daily10/access.py)): **a teacher manages only
+the courses they created**, and a student sees only the courses they joined.
+
+- **Teachers.** Every teacher route declares what it touches (`own_subject`, `own_topic`,
+  `own_question`, `own_past` in [`api.py`](daily10/api.py)); FastAPI fills these from the path,
+  so a new route can't forget the check. The Copilot runs every tool call, including its
+  sub-agents' calls, through `registry.execute`, which checks any `subject`, `topic_id`,
+  `question_id` or `question_ids` argument whatever the model asked for. Approval cards are
+  checked too, so a teacher is never asked to approve a change to someone else's course. The MCP
+  server does the same per HTTP token. Another teacher's course answers "not found", not
+  "forbidden", so course codes can't be probed.
+- **Students.** Courses can only be joined through the invite link (`/join/<code>`: 12 random
+  characters, ~72 bits). Wrong codes are rate-limited per IP. The teacher can reset the link;
+  students already in stay in. Every student route that takes a question, topic or past-paper id
+  checks enrolment, so the marking scheme of a course you're not in is never returned.
+- **Trusted callers.** The CLI, the MCP server over stdio and scripts sending `STUDY_ADMIN_KEY`
+  reach every course.
+
+Tests: [`tests/test_courses_and_invites.py`](tests/test_courses_and_invites.py) (API),
+`test_another_teacher_cannot_reach_a_course_through_the_copilot` and
+`test_a_teacher_over_http_reaches_only_their_own_courses` (Copilot and MCP).
+
+"Today" is computed in the students' timezone (`STUDY_TIMEZONE`, default Asia/Kolkata), not the
 server's, so a UTC cloud server still starts each student's day at local midnight.
 
 ## Deploy (HTTPS)
@@ -208,14 +241,14 @@ server's, so a UTC cloud server still starts each student's day at local midnigh
 
 1. A server with Docker, and a domain whose DNS A record points at it (ports 80 and 443 open).
 2. `cp .env.production.example .env.production` and fill it in: domain, database password,
-   invite code, Groq key, college email domain, SMTP settings for password-reset emails.
+   Groq key, SMTP settings for emails; optionally a teacher sign-up code and a student email domain.
 3. `docker compose --env-file .env.production up -d --build`, then open `https://<your domain>`.
 4. Optional: `--profile reminders` for the daily reminder emails, `--profile mcp` for the faculty MCP server at
-   `https://<your domain>/mcp` (bearer token: the invite code, or a faculty token from
+   `https://<your domain>/mcp` (bearer token: a teacher's token from
    `POST /api/study/faculty/login` with `"return_token": true`).
 
-With `STUDY_ENV=production` (set by the compose file) the API refuses to start without an invite
-code, SMTP, a student email domain and Postgres.
+With `STUDY_ENV=production` (set by the compose file) the API refuses to start without SMTP and
+Postgres.
 
 **Sign-in security.** Browser sessions are httpOnly, `Secure`, `SameSite=Lax` cookies (page
 JavaScript never sees a token), and cookie requests that change data must carry an
@@ -288,9 +321,9 @@ sub-agent hand-off, the step limit, outages, memory repair and the SSE API.
 on a temporary copy of the database. It checks *what the agent did*: right tools, approval before
 changes, no answer leaks, verified citations, refusing prompt injection.
 
-## Faculty tools in Claude, Cursor or any MCP client
+## Teacher tools in Claude, Cursor or any MCP client
 
-[`daily10/mcp_server.py`](daily10/mcp_server.py) is an MCP server for the university side.
+[`daily10/mcp_server.py`](daily10/mcp_server.py) is an MCP server for the teacher side.
 In Claude Code it's already set up by [`.mcp.json`](.mcp.json): open the repo and approve
 `daily10-faculty`. Elsewhere, run `.venv/bin/python -m daily10.mcp_server` (stdio).
 
@@ -321,7 +354,8 @@ notes (they fix `60 * * * *` as `0 * * * *`) and proposed a corrected question w
 
 **Access.** Over stdio it runs as the local user, like the CLI, and can read note files under
 your home folder. Over HTTP (`--transport streamable-http --port 8765`), every request needs
-`Authorization: Bearer <faculty login token or STUDY_ADMIN_KEY>`, and file uploads are off
+`Authorization: Bearer <teacher login token or STUDY_ADMIN_KEY>`; a teacher's token reaches only
+their own courses. File uploads are off
 unless `DAILY10_MCP_FILE_ROOTS` names the allowed folders. Changes record who made them.
 Student login codes are never returned.
 
@@ -335,7 +369,8 @@ daily10/
   quality.py     automatic checks + independent blind AI check
   scheduler.py   coverage plan + Leitner spaced repetition (pure functions)
   service.py     operations used by the API, CLI and notifier
-  auth.py        faculty accounts and tokens       student_auth.py  student email sign-in, device sessions
+  access.py      who may manage what: teachers own their courses (one check for API, Copilot, MCP)
+  auth.py        teacher accounts and tokens       student_auth.py  student email sign-in, device sessions
   web_session.py cookie sessions, CSRF, Bearer     ratelimit.py     DB-backed sign-in rate limits
   mailer.py      password-reset emails (SMTP)
   api.py         FastAPI routes under /study       main.py  the app

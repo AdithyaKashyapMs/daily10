@@ -37,14 +37,14 @@ export default function Navbar() {
         <div className="flex items-center gap-2 sm:gap-3">
           <ThemeButton />
           {role === "faculty" && (
-            <Link href="/faculty" className="btn btn-white btn-sm hidden sm:inline-flex">My subjects</Link>
+            <Link href="/faculty" className="btn btn-white btn-sm hidden sm:inline-flex">My courses</Link>
           )}
           {role ? (
             <button onClick={signOut} className="btn btn-white btn-sm">Log out</button>
           ) : (
             <>
               <Link href="/auth/student" className="btn btn-primary btn-sm">Student login</Link>
-              <Link href="/auth/faculty" className="btn btn-white btn-sm">Faculty</Link>
+              <Link href="/auth/faculty" className="btn btn-white btn-sm">Teachers</Link>
             </>
           )}
         </div>

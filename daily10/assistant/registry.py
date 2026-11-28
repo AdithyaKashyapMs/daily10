@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, ValidationError
 
-from daily10 import service
+from daily10 import access, service
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ class Context:
 
     role: str                       # student | faculty
     actor: str                      # display name, recorded on changes
-    owner_id: int                   # student.id or faculty.id
+    owner_id: int                   # student.id or faculty.id; 0 = trusted (local CLI / MCP over stdio)
     student_code: str | None = None
     llm_factory: Callable[[str], Any] | None = None     # JSON-mode models for one-shot jobs: "main" | "judge"
     model_factory: Callable[[str], Any] | None = None   # tool-calling models for sub-agents: "main" | "judge"
@@ -108,8 +108,25 @@ def parse_args(tool: Tool, raw: dict) -> tuple[BaseModel | None, str | None]:
         return None, f"Invalid arguments ({problems}). Fix them and call again."
 
 
+def denied(ctx: Context, args) -> str | None:
+    """Why this caller may not use these arguments, or None. A teacher's tools (and their
+    sub-agents' tools) reach only that teacher's own courses, whatever the model asks for: any
+    subject, topic_id, question_id or question_ids argument is checked (access.py). Run before
+    an approval card is shown, and again when the tool runs."""
+    if ctx.role != "faculty":
+        return None
+    try:
+        access.check_args(ctx.owner_id or None, args)
+    except access.NotYours as e:
+        return str(e)
+    return None
+
+
 def execute(tool: Tool, ctx: Context, args) -> tuple[dict, bool]:
     """Run a tool. Expected failures become an error result for the model; nothing escapes."""
+    reason = denied(ctx, args)
+    if reason:
+        return {"error": reason}, False
     try:
         return tool.fn(ctx, args), True
     except (service.NotFound, ValueError, PermissionError, LookupError) as e:

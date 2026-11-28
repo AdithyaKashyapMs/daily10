@@ -16,7 +16,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
-from daily10 import auth, content, insights, ratelimit, service, student_auth
+from daily10 import access, auth, config, content, insights, ratelimit, service, student_auth
 from daily10.web_session import (
     FACULTY_COOKIE,
     STUDENT_COOKIE,
@@ -33,20 +33,49 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/study", tags=["Daily 10"])
 
 
-def require_admin(request: Request, x_admin_key: str | None = Header(default=None)) -> None:
+def require_admin(request: Request, x_admin_key: str | None = Header(default=None)) -> int | None:
     """
-    Faculty-only endpoints accept a faculty login (cookie or Bearer token) or the university key
-    (X-Admin-Key, for scripts and the CLI). On a fresh install with no key set and no faculty
-    accounts yet, they are open so the first setup can happen (production refuses to start that way).
+    Who is calling a teacher endpoint: the teacher's id from their login (cookie or Bearer token),
+    or None for a trusted script sending STUDY_ADMIN_KEY as X-Admin-Key. There is no open
+    "first setup" mode: anyone can sign up as a teacher, so setup starts with signing up.
+    What each teacher may touch is checked per course by the dependencies below (access.py).
     """
     key = auth.invite_code()
     if key and x_admin_key and hmac.compare_digest(x_admin_key, key):
-        return
-    if resolve(request, FACULTY_COOKIE, auth.faculty_for_token, "Your session has expired. Please log in again."):
-        return
-    if not key and not auth.any_faculty():
-        return
-    raise HTTPException(status_code=401, detail="Faculty only: please log in.")
+        return None
+    f = resolve(request, FACULTY_COOKIE, auth.faculty_for_token, "Your session has expired. Please log in again.")
+    if f:
+        return f.id
+    raise HTTPException(status_code=401, detail="Teachers only: please log in.")
+
+
+def _guard(teacher_id: int | None, **what) -> None:
+    try:
+        access.check(teacher_id, **what)
+    except access.NotYours as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+# Each teacher manages only their own courses. FastAPI fills these from the path parameter of
+# the same name, so a route only has to declare which kind of thing it touches.
+def own_subject(code: str, teacher: int | None = Depends(require_admin)) -> int | None:
+    _guard(teacher, subject=code)
+    return teacher
+
+
+def own_topic(topic_id: int, teacher: int | None = Depends(require_admin)) -> int | None:
+    _guard(teacher, topic_id=topic_id)
+    return teacher
+
+
+def own_question(question_id: int, teacher: int | None = Depends(require_admin)) -> int | None:
+    _guard(teacher, question_id=question_id)
+    return teacher
+
+
+def own_past(past_id: int, teacher: int | None = Depends(require_admin)) -> int | None:
+    _guard(teacher, past_id=past_id)
+    return teacher
 
 
 def _not_found(e: Exception):
@@ -81,6 +110,12 @@ def _faculty_out(f) -> dict:
 def _faculty_session(response: Response, token: str, f, return_token: bool) -> dict:
     set_session(response, FACULTY_COOKIE, token)
     return {"faculty": _faculty_out(f), **({"token": token} if return_token else {})}
+
+
+@router.get("/faculty/signup")
+def signup_info():
+    """Whether teacher sign-up needs a code (only if the institution set STUDY_ADMIN_KEY)."""
+    return {"code_required": auth.invite_code() is not None}
 
 
 @router.post("/faculty/register")
@@ -148,30 +183,50 @@ def faculty_change_password(body: PasswordChangeIn, request: Request):
 # --- Faculty: content ------------------------------------------------------------------------
 
 class SubjectIn(BaseModel):
-    code: str = Field(..., min_length=2, max_length=32)
+    code: str = Field("", max_length=32, description="Optional: made from the name when empty")
     name: str = Field(..., min_length=2, max_length=200)
     department: str = ""
     semester: int = 0
     exam_date: date | None = None
 
 
-def _faculty_id(request: Request) -> int | None:
-    f = resolve(request, FACULTY_COOKIE, auth.faculty_for_token, "Your session has expired. Please log in again.")
-    return f.id if f else None
-
-
-@router.post("/subjects", dependencies=[Depends(require_admin)])
-def create_subject(body: SubjectIn, request: Request):
-    s = service.create_subject(body.code, body.name, body.department, body.semester,
-                               created_by=_faculty_id(request), exam_date=body.exam_date)
+@router.post("/subjects")
+def create_subject(body: SubjectIn, teacher: int | None = Depends(require_admin)):
+    try:
+        s = service.create_subject(body.code, body.name, body.department, body.semester,
+                                   created_by=teacher, exam_date=body.exam_date)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     return {"code": s.code, "name": s.name}
+
+
+def _invite_out(code: str, invite: str) -> dict:
+    return {"code": code.upper(), "invite_code": invite, "url": f"{config.app_origin()}/join/{invite}"}
+
+
+@router.get("/subjects/{code}/invite")
+def get_invite(code: str, _: int | None = Depends(own_subject)):
+    """The course's join link, to share with students (WhatsApp, email, the board)."""
+    try:
+        return _invite_out(code, service.invite_code(code))
+    except service.NotFound as e:
+        _not_found(e)
+
+
+@router.post("/subjects/{code}/invite/reset")
+def reset_invite(code: str, _: int | None = Depends(own_subject)):
+    """A new join link; the old one stops working. Students already in the course stay in."""
+    try:
+        return _invite_out(code, service.invite_code(code, reset=True))
+    except service.NotFound as e:
+        _not_found(e)
 
 
 class SubjectPatch(BaseModel):
     exam_date: date | None = None
 
 
-@router.patch("/subjects/{code}", dependencies=[Depends(require_admin)])
+@router.patch("/subjects/{code}", dependencies=[Depends(own_subject)])
 def update_subject(code: str, body: SubjectPatch):
     """Set the exam date for everyone taking the subject (null clears it: students pick their own)."""
     try:
@@ -180,7 +235,7 @@ def update_subject(code: str, body: SubjectPatch):
         _not_found(e)
 
 
-@router.get("/subjects/{code}/insights", dependencies=[Depends(require_admin)])
+@router.get("/subjects/{code}/insights", dependencies=[Depends(own_subject)])
 def class_insights(code: str):
     """How the class is doing, led by a short list of actions."""
     try:
@@ -190,8 +245,9 @@ def class_insights(code: str):
 
 
 @router.get("/subjects")
-def subjects():
-    return service.list_subjects()
+def subjects(teacher: int | None = Depends(require_admin)):
+    """The teacher's own courses (students find a course only through its invite link)."""
+    return access.visible(teacher, service.list_subjects())
 
 
 async def _texts(files: list[UploadFile]) -> list[tuple[str, str]]:
@@ -232,7 +288,7 @@ async def _texts(files: list[UploadFile]) -> list[tuple[str, str]]:
     return out
 
 
-@router.post("/subjects/{code}/notes", dependencies=[Depends(require_admin)])
+@router.post("/subjects/{code}/notes", dependencies=[Depends(own_subject)])
 async def upload_notes(code: str, files: list[UploadFile] = File(...)):
     try:
         return {"topics_added": service.add_notes(code, await _texts(files))}
@@ -259,7 +315,7 @@ async def upload_past_paper(code: str, file: UploadFile | None = File(default=No
     return {"questions_found": n}
 
 
-@router.post("/subjects/{code}/generate", dependencies=[Depends(require_admin)])
+@router.post("/subjects/{code}/generate", dependencies=[Depends(own_subject)])
 def generate(code: str, limit: int | None = None):
     from daily10.llm import get_json_llm
 
@@ -272,7 +328,7 @@ def generate(code: str, limit: int | None = None):
         _not_found(e)
 
 
-@router.get("/subjects/{code}/students/{student_id}", dependencies=[Depends(require_admin)])
+@router.get("/subjects/{code}/students/{student_id}", dependencies=[Depends(own_subject)])
 def student_detail(code: str, student_id: int):
     """One student's plan, activity and topics in this subject, for their faculty or mentor."""
     try:
@@ -281,7 +337,7 @@ def student_detail(code: str, student_id: int):
         _not_found(e)
 
 
-@router.post("/subjects/{code}/model-answers/generate", dependencies=[Depends(require_admin)])
+@router.post("/subjects/{code}/model-answers/generate", dependencies=[Depends(own_subject)])
 def generate_model_answers(code: str, limit: int | None = None):
     """Write model answers (drafts) for past exam questions that don't have one yet."""
     from daily10.llm import get_json_llm
@@ -292,7 +348,7 @@ def generate_model_answers(code: str, limit: int | None = None):
         _not_found(e)
 
 
-@router.get("/subjects/{code}/model-answers", dependencies=[Depends(require_admin)])
+@router.get("/subjects/{code}/model-answers", dependencies=[Depends(own_subject)])
 def model_answers(code: str, status: str | None = None):
     """Past exam questions with their model answers, for faculty review."""
     try:
@@ -306,7 +362,7 @@ class ModelAnswerReviewIn(BaseModel):
     answer: dict | None = None
 
 
-@router.post("/past-questions/{past_id}/model-answer", dependencies=[Depends(require_admin)])
+@router.post("/past-questions/{past_id}/model-answer", dependencies=[Depends(own_past)])
 def review_model_answer(past_id: int, body: ModelAnswerReviewIn):
     from pydantic import ValidationError
 
@@ -320,7 +376,7 @@ def review_model_answer(past_id: int, body: ModelAnswerReviewIn):
         raise HTTPException(status_code=422, detail=str(e))
 
 
-@router.post("/past-questions/{past_id}/model-answer/regenerate", dependencies=[Depends(require_admin)])
+@router.post("/past-questions/{past_id}/model-answer/regenerate", dependencies=[Depends(own_past)])
 def regenerate_model_answer(past_id: int):
     from daily10.llm import get_json_llm
 
@@ -332,7 +388,7 @@ def regenerate_model_answer(past_id: int):
         raise HTTPException(status_code=409, detail=str(e))
 
 
-@router.post("/subjects/{code}/check", dependencies=[Depends(require_admin)])
+@router.post("/subjects/{code}/check", dependencies=[Depends(own_subject)])
 def check(code: str):
     """Independent AI check of draft questions: flags risky ones for faculty to review first."""
     from daily10 import config
@@ -344,7 +400,7 @@ def check(code: str):
         _not_found(e)
 
 
-@router.get("/subjects/{code}/topics")
+@router.get("/subjects/{code}/topics", dependencies=[Depends(own_subject)])
 def topics(code: str):
     try:
         return service.topic_overview(code)
@@ -352,7 +408,7 @@ def topics(code: str):
         _not_found(e)
 
 
-@router.get("/subjects/{code}/questions", dependencies=[Depends(require_admin)])
+@router.get("/subjects/{code}/questions", dependencies=[Depends(own_subject)])
 def questions(code: str, status: str | None = None, reported: bool = False):
     try:
         out = service.list_questions(code, status)
@@ -366,13 +422,14 @@ class BulkStatusIn(BaseModel):
     status: str = Field(..., pattern="^(approved|rejected|draft)$")
 
 
-@router.post("/questions/status", dependencies=[Depends(require_admin)])
-def set_statuses(body: BulkStatusIn):
+@router.post("/questions/status")
+def set_statuses(body: BulkStatusIn, teacher: int | None = Depends(require_admin)):
     """Several questions at once (and undo: set them back to draft)."""
+    _guard(teacher, question_ids=body.question_ids)
     return {"changed": service.set_question_statuses(body.question_ids, body.status)}
 
 
-@router.post("/subjects/{code}/approve-checked", dependencies=[Depends(require_admin)])
+@router.post("/subjects/{code}/approve-checked", dependencies=[Depends(own_subject)])
 def approve_checked(code: str, topic_id: int | None = None):
     """Approve every unreported draft that passed the AI check. Returns their ids, for undo."""
     try:
@@ -385,7 +442,7 @@ class TopicPatch(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
 
 
-@router.patch("/topics/{topic_id}", dependencies=[Depends(require_admin)])
+@router.patch("/topics/{topic_id}", dependencies=[Depends(own_topic)])
 def rename_topic(topic_id: int, body: TopicPatch):
     try:
         return service.rename_topic(topic_id, body.title)
@@ -393,7 +450,7 @@ def rename_topic(topic_id: int, body: TopicPatch):
         _not_found(e)
 
 
-@router.get("/topics/{topic_id}/preview", dependencies=[Depends(require_admin)])
+@router.get("/topics/{topic_id}/preview", dependencies=[Depends(own_topic)])
 def preview_topic(topic_id: int):
     """The topic as students see it: card and approved questions."""
     try:
@@ -407,7 +464,7 @@ class StatusIn(BaseModel):
     reason: str = ""
 
 
-@router.post("/questions/{question_id}/status", dependencies=[Depends(require_admin)])
+@router.post("/questions/{question_id}/status", dependencies=[Depends(own_question)])
 def set_status(question_id: int, body: StatusIn):
     try:
         service.set_question_status(question_id, body.status, body.reason)
@@ -420,7 +477,7 @@ class LevelIn(BaseModel):
     level: str = Field(..., pattern="^(warmup|core|exam)$")
 
 
-@router.post("/questions/{question_id}/level", dependencies=[Depends(require_admin)])
+@router.post("/questions/{question_id}/level", dependencies=[Depends(own_question)])
 def set_level(question_id: int, body: LevelIn):
     try:
         return service.set_question_level(question_id, body.level)
@@ -428,7 +485,7 @@ def set_level(question_id: int, body: LevelIn):
         _not_found(e)
 
 
-@router.get("/subjects/{code}/explanations", dependencies=[Depends(require_admin)])
+@router.get("/subjects/{code}/explanations", dependencies=[Depends(own_subject)])
 def explanations(code: str, status: str | None = None):
     """Topics' "explain simply" layers (plain explanation, analogy, glossary) for faculty review."""
     try:
@@ -449,7 +506,7 @@ class ExplanationIn(BaseModel):
     glossary: list[GlossaryIn] | None = Field(None, max_length=12)
 
 
-@router.post("/topics/{topic_id}/explanation", dependencies=[Depends(require_admin)])
+@router.post("/topics/{topic_id}/explanation", dependencies=[Depends(own_topic)])
 def review_explanation(topic_id: int, body: ExplanationIn):
     changes = body.model_dump(exclude={"status"}, exclude_none=True)
     try:
@@ -572,14 +629,47 @@ def student_logout(request: Request, response: Response, body: LogoutIn | None =
     return {"ok": True}
 
 
+@router.get("/join/{invite}")
+def invite_info(invite: str):
+    """Public: the course behind an invite link, shown before the student signs in and joins."""
+    try:
+        return service.course_for_invite(invite)
+    except service.NotFound as e:
+        _not_found(e)
+
+
+class JoinIn(BaseModel):
+    invite_code: str = Field(..., min_length=4, max_length=64)
+    exam_date: date | None = None   # ignored when the teacher set the course's exam date
+
+
+@router.post("/students/me/join")
+def join(body: JoinIn, request: Request, code: str = Depends(current_student)):
+    """Join a course with the teacher's invite code: the only way into a course."""
+    key = f"join:{client_ip(request)}"
+    try:
+        ratelimit.check(key, 20, 60)   # 20 wrong codes an hour: invite codes can't be guessed by trying
+        return service.join(code, body.invite_code, body.exam_date)
+    except ratelimit.RateLimited as e:
+        _too_many(e)
+    except service.NotFound as e:
+        ratelimit.record(key)
+        _not_found(e)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
 class EnrollIn(BaseModel):
     subject_code: str
-    exam_date: date | None = None   # ignored when faculty set the subject's exam date
+    exam_date: date | None = None   # ignored when the teacher set the course's exam date
 
 
 @router.post("/students/me/enroll")
 def enroll(body: EnrollIn, code: str = Depends(current_student)):
+    """Change the exam date of a course the student has already joined."""
     try:
+        if not service.is_enrolled(code, body.subject_code):
+            raise service.NotFound("Join this course with your teacher's invite link first.")
         service.enroll(code, body.subject_code, body.exam_date)
     except service.NotFound as e:
         _not_found(e)

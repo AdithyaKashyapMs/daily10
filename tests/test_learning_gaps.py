@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from daily10 import db, insights, notify, quality, ratelimit, scheduler, service
 from daily10.db import Review
-from tests.conftest import answer, fresh_database
+from tests.conftest import answer, fresh_database, trusted_client
 from tests.test_study import NOTES, FakeLLM
 
 TODAY = date.today()
@@ -281,13 +281,13 @@ def test_reminders_get_gentle_after_days_away():
 
 # --- API ---------------------------------------------------------------------------------------------
 
-def test_api_extra_retry_outline_and_faculty_actions():
+def test_api_extra_retry_outline_and_faculty_actions(monkeypatch):
     from daily10 import main
 
     subject()
-    c = TestClient(main.app)
+    c = trusted_client(monkeypatch)
     c.post("/study/students/auth/register", json={"email": "asha@x.in", "name": "Asha", "password": "a-good-password"})
-    c.post("/study/students/me/enroll", json={"subject_code": "CS501", "exam_date": str(TODAY + timedelta(days=60))},
+    c.post("/study/students/me/join", json={"invite_code": service.invite_code("CS501"), "exam_date": str(TODAY + timedelta(days=60))},
            headers=CSRF)
     assert c.patch("/study/students/me", json={"explain_style": "simple"}, headers=CSRF).status_code == 200
     today = c.get("/study/students/me/today").json()

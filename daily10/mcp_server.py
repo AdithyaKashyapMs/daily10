@@ -1,7 +1,7 @@
 """
-MCP server for the university side of Daily 10: faculty and admins can manage subjects,
-work through the question review queue, see how a class is doing, and ask questions over
-the course notes from Claude Desktop, Claude Code, Cursor or any MCP client.
+MCP server for the teacher side of Daily 10: a teacher (college faculty or a private tutor) can
+manage their courses, work through the question review queue, see how a class is doing, and ask
+questions over the course notes from Claude Desktop, Claude Code, Cursor or any MCP client.
 
 Tools
   Data (read-only)      list_subjects, subject_overview, list_questions, get_question, class_insights
@@ -18,9 +18,10 @@ Tools
 Prompts: review_queue (walk the flagged questions with faculty), class_report (weekly summary).
 
 Who can use it
-  stdio: runs as the local user with direct database access, like the CLI.
-  HTTP:  every request needs "Authorization: Bearer <token>", either a faculty login token
-         (POST /study/faculty/login) or the university key STUDY_ADMIN_KEY.
+  stdio: runs as the local user with direct database access, like the CLI: every course.
+  HTTP:  every request needs "Authorization: Bearer <token>". A teacher's login token
+         (POST /study/faculty/login) reaches only that teacher's courses (access.py); the
+         STUDY_ADMIN_KEY, if set, reaches every course.
 
 Run:
     python -m daily10.mcp_server                                     # stdio
@@ -42,7 +43,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 
-from daily10 import auth, content, insights, retrieval, service
+from daily10 import access, auth, content, insights, retrieval, service
 from daily10.assistant import subagents
 from daily10.assistant.registry import Context
 
@@ -51,6 +52,8 @@ logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(mes
 
 ACTOR: contextvars.ContextVar[str] = contextvars.ContextVar(
     "actor", default=os.getenv("DAILY10_MCP_ACTOR", "local MCP client"))
+# The teacher behind an HTTP request; None = trusted (stdio, or the admin key): every course.
+TEACHER: contextvars.ContextVar[int | None] = contextvars.ContextVar("teacher", default=None)
 _transport = "stdio"
 
 mcp = MCPServer(
@@ -61,7 +64,7 @@ mcp = MCPServer(
     instructions=(
         "Daily 10 turns a course's lecture notes and past exam papers into a 10-minute daily study "
         "session for students. Generated questions go live once every marking point is backed by a quote "
-        "from the notes; faculty fix or take down the ones students report or the AI check flags. "
+        "from the notes; the teacher fixes or takes down the ones students report or the AI check flags. "
         "Start with list_subjects / subject_overview. To answer questions about course content, either "
         "search yourself (search_notes, read_topic, search_past_papers; cite passage ids like T12#3) or "
         "call ask_notes. For the review queue, use list_questions(flagged_only=true), review_question for "
@@ -95,8 +98,17 @@ def _agent_model(kind: str = "main"):
 
 
 def _ctx() -> Context:
-    """The MCP client acts as a faculty member; sub-agents run with this context."""
-    return Context(role="faculty", actor=ACTOR.get(), owner_id=0, model_factory=lambda kind: _agent_model(kind))
+    """The MCP client acts as a teacher; sub-agents run with this context (and its course limits)."""
+    return Context(role="faculty", actor=ACTOR.get(), owner_id=TEACHER.get() or 0,
+                   model_factory=lambda kind: _agent_model(kind))
+
+
+def _own(**what) -> None:
+    """Only the calling teacher's courses (another teacher's look like they don't exist)."""
+    try:
+        access.check(TEACHER.get(), **what)
+    except access.NotYours as e:
+        raise ToolError(str(e)) from e
 
 
 async def _run(fn, *args, **kwargs):
@@ -114,8 +126,8 @@ async def _run(fn, *args, **kwargs):
 
 @mcp.tool(annotations=READ_ONLY)
 async def list_subjects() -> dict[str, Any]:
-    """Every subject with its code, name, department, semester and number of topics."""
-    return {"subjects": await _run(service.list_subjects)}
+    """Your courses with code, name and number of topics."""
+    return {"subjects": access.visible(TEACHER.get(), await _run(service.list_subjects))}
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -127,6 +139,7 @@ async def subject_overview(subject: str) -> dict[str, Any]:
     Args:
         subject: Subject code, e.g. "CC701".
     """
+    await _run(lambda: _own(subject=subject))
     return await _run(insights.subject_overview, subject)
 
 
@@ -143,6 +156,7 @@ async def list_questions(subject: str, status: str | None = None, flagged_only: 
         topic_id: Only questions on this topic.
         limit: Maximum questions to return (1-100).
     """
+    await _run(lambda: _own(subject=subject))
     rows = await _run(service.list_questions, subject, status)
     rows = insights.filter_questions(rows, flagged_only, topic_id)
     limit = max(1, min(limit, 100))
@@ -153,6 +167,7 @@ async def list_questions(subject: str, status: str | None = None, flagged_only: 
 async def get_question(question_id: int) -> dict[str, Any]:
     """One written question in full: marks, marking scheme (each point with its quote from the notes),
     model answer, status and reason, student reports, automatic check results, and how students scored."""
+    await _run(lambda: _own(question_id=question_id))
     return await _run(insights.question_detail, question_id)
 
 
@@ -165,6 +180,7 @@ async def class_insights(subject: str) -> dict[str, Any]:
     Args:
         subject: Subject code.
     """
+    await _run(lambda: _own(subject=subject))
     return await _run(insights.class_insights, subject)
 
 
@@ -182,6 +198,7 @@ async def search_notes(subject: str, query: str, top_k: int = 5, topic_id: int |
         top_k: Passages to return (1-10).
         topic_id: Only search this topic.
     """
+    await _run(lambda: _own(subject=subject, topic_id=topic_id))
     hits = await _run(retrieval.search_notes, subject, query, max(1, min(top_k, 10)), topic_id)
     return {"query": query, "passages": hits}
 
@@ -190,6 +207,7 @@ async def search_notes(subject: str, query: str, top_k: int = 5, topic_id: int |
 async def read_topic(topic_id: int) -> dict[str, Any]:
     """A whole topic: its notes as citable passages, generated summary and key points, exam weight,
     past exam questions matched to it, question counts, and the previous/next topic ids."""
+    await _run(lambda: _own(topic_id=topic_id))
     return await _run(retrieval.read_topic, topic_id)
 
 
@@ -203,6 +221,7 @@ async def search_past_papers(subject: str, query: str | None = None, top_k: int 
         query: Keywords, e.g. "deadlock conditions".
         top_k: Questions to return (1-50).
     """
+    await _run(lambda: _own(subject=subject))
     return {"questions": await _run(retrieval.search_past_papers, subject, query, max(1, min(top_k, 50)))}
 
 
@@ -218,6 +237,7 @@ async def ask_notes(subject: str, question: str) -> subagents.NotesAnswer:
         subject: Subject code.
         question: E.g. "How do the notes explain the Banker's algorithm, and how often is it asked?"
     """
+    await _run(lambda: _own(subject=subject))
     ctx = _ctx()
     return await _run(lambda: subagents.ask_notes(subject, question, ctx))
 
@@ -228,6 +248,7 @@ async def review_question(question_id: int) -> subagents.QuestionReview:
     notes, searching other topics too, and recommends approve / reject / edit with cited reasons and,
     if fixable, a suggested edit whose evidence is verified. Changes nothing: apply the outcome with
     set_question_status or edit_question once the faculty member agrees."""
+    await _run(lambda: _own(question_id=question_id))
     ctx = _ctx()
     return await _run(lambda: subagents.review_question(question_id, ctx))
 
@@ -245,6 +266,7 @@ async def draft_questions(subject: str, focus: str, n: int = 3) -> subagents.Dra
         focus: What to test, e.g. "difference between HPA and VPA".
         n: Number of questions (1-6).
     """
+    await _run(lambda: _own(subject=subject))
     ctx = _ctx()
     return await _run(lambda: subagents.draft_questions(subject, focus, n, ctx))
 
@@ -261,6 +283,7 @@ async def set_question_status(question_id: int, status: str, reason: str = "") -
         status: approved | rejected | draft.
         reason: Why (recommended for rejections).
     """
+    await _run(lambda: _own(question_id=question_id))
     actor = ACTOR.get()
     note = reason.strip() or ("" if status == "approved" else f"{status} by {actor}")
     await _run(service.set_question_status, question_id, status, note)
@@ -283,6 +306,7 @@ async def edit_question(question_id: int, prompt: str | None = None, marks: int 
         model_answer: A full-marks answer in exam style.
         tip: One line on how to answer it well.
     """
+    await _run(lambda: _own(question_id=question_id))
     changes = {"prompt": prompt, "marks": marks, "rubric": rubric, "model_answer": model_answer, "tip": tip}
     try:
         return await _run(service.edit_question, question_id, changes, ACTOR.get())
@@ -291,17 +315,13 @@ async def edit_question(question_id: int, prompt: str | None = None, marks: int 
 
 
 def _create_subject(code: str, name: str, department: str, semester: int) -> dict[str, Any]:
-    try:
-        service.get_subject(code)
-    except service.NotFound:
-        s = service.create_subject(code, name, department, semester)
-        return {"code": s.code, "name": s.name, "department": s.department, "semester": s.semester}
-    raise ValueError(f"Subject {code.strip().upper()} already exists.")
+    s = service.create_subject(code, name, department, semester, created_by=TEACHER.get())
+    return {"code": s.code, "name": s.name, "department": s.department, "semester": s.semester}
 
 
 @mcp.tool(annotations=APPEND)
-async def create_subject(code: str, name: str, department: str = "", semester: int = 0) -> dict[str, Any]:
-    """Create a subject, e.g. code "21CS53", name "Database Management Systems"."""
+async def create_subject(name: str, code: str = "", department: str = "", semester: int = 0) -> dict[str, Any]:
+    """Create a course, e.g. name "Class 8 Maths" (code optional: made from the name if empty)."""
     return await _run(_create_subject, code, name, department, semester)
 
 
@@ -341,6 +361,7 @@ async def add_notes(subject: str, paths: list[str]) -> dict[str, Any]:
         subject: Subject code.
         paths: File paths, in syllabus order.
     """
+    await _run(lambda: _own(subject=subject))
     return await _run(_add_notes, subject, paths)
 
 
@@ -361,6 +382,7 @@ async def add_past_paper(subject: str, path: str, year: int | None = None) -> di
         path: The paper's file path.
         year: Exam year (read from the file name if omitted).
     """
+    await _run(lambda: _own(subject=subject))
     return await _run(_add_paper, subject, path, year)
 
 
@@ -374,6 +396,7 @@ async def generate_questions(subject: str, limit: int = 5) -> dict[str, Any]:
         subject: Subject code.
         limit: Topics to process in this call (1-20).
     """
+    await _run(lambda: _own(subject=subject))
     return await _run(lambda: service.generate_questions(subject, _llm(), True, max(1, min(limit, 20))))
 
 
@@ -387,6 +410,7 @@ async def run_ai_check(subject: str, recheck: bool = False) -> dict[str, Any]:
         subject: Subject code.
         recheck: Also re-check drafts that were already checked.
     """
+    await _run(lambda: _own(subject=subject))
     return await _run(lambda: service.check_questions(subject, _llm("judge"), recheck))
 
 
@@ -423,15 +447,16 @@ def class_report(subject: str) -> str:
 
 # --- HTTP auth and entry point -----------------------------------------------------------------
 
-def actor_for_token(token: str) -> str | None:
-    """Who a bearer token belongs to: the university key, a faculty login, or nobody."""
+def actor_for_token(token: str) -> tuple[str, int | None] | None:
+    """Who a bearer token belongs to, as (name, teacher id): the admin key (id None: every
+    course), a teacher's login (their courses only), or nobody."""
     if not token:
         return None
     key = auth.invite_code()
     if key and hmac.compare_digest(token.encode(), key.encode()):
-        return "university admin key"
+        return "admin key", None
     f = auth.faculty_for_token(token)
-    return f.name if f else None
+    return (f.name, f.id) if f else None
 
 
 class BearerAuth:
@@ -447,16 +472,18 @@ class BearerAuth:
         token = header[7:].strip() if header.lower().startswith("bearer ") else ""
         actor = await anyio.to_thread.run_sync(actor_for_token, token) if token else None
         if actor is None:
-            body = json.dumps({"error": "Send Authorization: Bearer <faculty login token or STUDY_ADMIN_KEY>"}).encode()
+            body = json.dumps({"error": "Send Authorization: Bearer <teacher login token or STUDY_ADMIN_KEY>"}).encode()
             await send({"type": "http.response.start", "status": 401,
                         "headers": [(b"content-type", b"application/json"), (b"www-authenticate", b"Bearer")]})
             await send({"type": "http.response.body", "body": body})
             return
-        reset = ACTOR.set(actor)
+        name, teacher = actor
+        reset, reset_teacher = ACTOR.set(name), TEACHER.set(teacher)
         try:
             await self.app(scope, receive, send)
         finally:
             ACTOR.reset(reset)
+            TEACHER.reset(reset_teacher)
 
 
 def http_app(host: str = "127.0.0.1"):

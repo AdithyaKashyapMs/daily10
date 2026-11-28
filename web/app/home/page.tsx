@@ -154,7 +154,7 @@ function SubjectAction({ s, isToday, doneToday }: { s: SubjectProgress; isToday:
   if (s.ready_topics === 0) {
     return (
       <p className="mt-3 rounded-lg bg-paper px-3 py-2 text-sm font-semibold text-ink-soft">
-        ⏳ Questions for this subject aren&apos;t ready yet. Your faculty is preparing them.
+        ⏳ Questions for this subject aren&apos;t ready yet. Your teacher is preparing them.
       </p>
     );
   }

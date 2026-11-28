@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
 
 from daily10 import db, scheduler, service  # noqa: F401
-from tests.conftest import answer, fresh_database
+from tests.conftest import answer, fresh_database, trusted_client
 from tests.test_study import NOTES, written
 
 
@@ -185,11 +185,11 @@ def test_ladder_and_bands_are_pure_functions():
 
 # --- API and migration -------------------------------------------------------------------------
 
-def test_faculty_api_for_levels_and_explanations():
+def test_faculty_api_for_levels_and_explanations(monkeypatch):
     from daily10 import main
 
     subject(approve_simple=False)
-    client = TestClient(main.app)
+    client = trusted_client(monkeypatch)
     ex = client.get("/study/subjects/CS501/explanations?status=draft").json()
     assert ex and ex[0]["status"] == "draft"
     ok = client.post(f"/study/topics/{ex[0]['topic_id']}/explanation",

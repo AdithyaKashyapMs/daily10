@@ -33,9 +33,9 @@ from typing import Iterator
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from daily10 import service
+from daily10 import access, service
 from daily10.assistant import citations, faculty_tools, prompts, shared_tools, store, student_tools  # noqa: F401 (registers tools)
-from daily10.assistant.registry import Context, Tool, execute, parse_args, summarize, tools_for
+from daily10.assistant.registry import Context, Tool, denied, execute, parse_args, summarize, tools_for
 
 log = logging.getLogger(__name__)
 
@@ -62,7 +62,8 @@ class Assistant:
             ctx.scratch["subjects"] = set(subjects)
             self.subject_lines = [f"{c} {v['name']} (exam {v['exam_date']:%d %b %Y})" for c, v in subjects.items()]
         else:
-            self.subject_lines = [f"{s['code']} {s['name']}" for s in service.list_subjects()]
+            self.subject_lines = [f"{s['code']} {s['name']}"
+                                  for s in access.visible(ctx.owner_id or None, service.list_subjects())]
 
     @property
     def llm(self):
@@ -170,6 +171,12 @@ class Assistant:
             yield self._emit({"type": "step", "id": call["id"], "tool": tool.name, "label": tool.name.replace("_", " "),
                               "status": "error", "summary": "fixing its arguments"})
             self._save_tool_result(call["id"], tool.name, {"error": error})
+            return False
+        if tool.confirm and (reason := denied(self.ctx, args)):
+            # Refuse before showing an Approve card for something this user can't change.
+            yield self._emit({"type": "step", "id": call["id"], "tool": tool.name, "label": tool.describe_call(args),
+                              "status": "error", "summary": reason})
+            self._save_tool_result(call["id"], tool.name, {"error": reason})
             return False
         if tool.confirm:
             summary = tool.summary(args) if tool.summary else tool.describe_call(args)

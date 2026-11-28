@@ -71,12 +71,8 @@ def is_production() -> bool:
 def production_problems() -> list[str]:
     """Settings that must be in place before real students use the app."""
     problems = []
-    if not os.getenv("STUDY_ADMIN_KEY"):
-        problems.append("STUDY_ADMIN_KEY (university invite code) is not set: anyone could register as faculty")
     if not os.getenv("SMTP_HOST"):
         problems.append("SMTP_HOST is not set: students can't receive password-reset emails")
-    if not os.getenv("STUDY_STUDENT_EMAIL_DOMAINS"):
-        problems.append("STUDY_STUDENT_EMAIL_DOMAINS is not set: any email address could sign up as a student")
     if os.getenv("STUDY_DATABASE_URL", "sqlite").startswith("sqlite"):
         problems.append("STUDY_DATABASE_URL points at SQLite: use Postgres in production")
     return problems

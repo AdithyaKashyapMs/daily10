@@ -42,13 +42,13 @@ class ToolLLM:
 def seeded():
     fresh_database()
     retrieval._cache.clear()
-    service.create_subject("cs501", "Operating Systems", "CSE", 5)
+    service.create_subject("cs501", "Operating Systems", "CSE", 5, created_by=1)
     service.add_notes("CS501", [("os_notes.pdf", NOTES * 3)])
     service.add_past_paper("CS501", "1. Explain the four necessary conditions for deadlock. (10 Marks)", 2024)
     service.generate_questions("CS501", FakeLLM())
     for q in service.list_questions("CS501", "draft"):
         service.set_question_status(q["id"], "approved")
-    service.create_subject("ma101", "Maths", "MA", 1)
+    service.create_subject("ma101", "Maths", "MA", 1, created_by=1)
 
 
 def student_ctx(name="Asha", email="asha@uvce.ac.in", enroll=True) -> Context:
@@ -58,8 +58,8 @@ def student_ctx(name="Asha", email="asha@uvce.ac.in", enroll=True) -> Context:
     return Context(role="student", actor=s.name, owner_id=s.id, student_code=s.code)
 
 
-def faculty_ctx(model_factory=None) -> Context:
-    return Context(role="faculty", actor="Dr Rao", owner_id=1, model_factory=model_factory)
+def faculty_ctx(model_factory=None, owner_id=1) -> Context:
+    return Context(role="faculty", actor="Dr Rao", owner_id=owner_id, model_factory=model_factory)
 
 
 def run(ctx, llm, message, conversation_id=None):
@@ -191,7 +191,7 @@ def test_declined_and_ignored_changes_are_not_made():
 
 def test_only_one_change_waits_at_a_time():
     ctx = student_ctx()
-    llm = ToolLLM([("set_reminder_time", {"time": "20:00"}), ("enroll_subject", {"subject_code": "MA101",
+    llm = ToolLLM([("set_reminder_time", {"time": "20:00"}), ("set_exam_date", {"subject": "CS501",
                    "exam_date": str(date.today() + timedelta(days=30))})])
     cid, events = run(ctx, llm, "Remind me at 8 and add maths")
     assert len(of(events, "confirm")) == 1
@@ -209,6 +209,29 @@ def test_faculty_batch_approval():
     assert of(events, "confirm")[0]["summary"] == f"Approve 2 questions: #{drafts[0]}, #{drafts[1]}"
     list(Assistant(ctx, cid, llm).resolve(of(events, "confirm")[0]["action_id"], approve=True))
     assert {q["id"] for q in service.list_questions("CS501", "approved")} >= set(drafts)
+
+
+def test_another_teacher_cannot_reach_a_course_through_the_copilot():
+    q = service.list_questions("CS501", "approved")[0]
+    other = faculty_ctx(owner_id=2)
+    llm = ToolLLM([("list_questions", {"subject": "CS501"}), ("get_question", {"question_id": q["id"]}),
+                   ("set_question_status", {"question_ids": [q["id"]], "status": "rejected"}), ("list_subjects", {})],
+                  "Nothing there.")
+    cid, events = run(other, llm, "Show me CS501")
+    results = [json.loads(m.content) for m in store.messages(cid) if m.role == "tool"]
+    assert results[0]["error"] == "Subject CS501 not found." and results[1]["error"] == f"Question {q['id']} not found."
+    assert "not found" in results[2]["error"] and not of(events, "confirm")    # refused before any approval card
+    assert results[3]["subjects"] == []                                       # sees none of the owner's courses
+    assert service.list_questions("CS501", "approved")[0]["status"] == "approved"
+
+
+def test_student_joins_a_course_by_invite_through_the_assistant():
+    ctx = student_ctx(enroll=False)
+    llm = ToolLLM([("join_course", {"invite_code": service.invite_code("CS501"),
+                                    "exam_date": str(date.today() + timedelta(days=40))})], "You're in.")
+    cid, events = run(ctx, llm, "Join my teacher's course")
+    list(Assistant(ctx, cid, llm).resolve(of(events, "confirm")[0]["action_id"], approve=True))
+    assert [s["code"] for s in service.student_profile(ctx.student_code)["subjects"]] == ["CS501"]
 
 
 # --- Sub-agents, limits and failures ----------------------------------------------------------

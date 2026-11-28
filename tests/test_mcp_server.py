@@ -163,6 +163,25 @@ def test_set_status_and_edit_question():
     assert call("edit_question", {"question_id": q["id"], "rubric": []}).is_error
 
 
+def test_a_teacher_over_http_reaches_only_their_own_courses():
+    service.create_subject("ma101", "Maths", created_by=2)
+    qid = service.list_questions("CS501")[0]["id"]
+    token = mcp_server.TEACHER.set(2)          # what BearerAuth sets for teacher 2's login token
+    try:
+        assert [s["code"] for s in call("list_subjects").structured_content["subjects"]] == ["MA101"]
+        for name, args in (("subject_overview", {"subject": "CS501"}), ("get_question", {"question_id": qid}),
+                           ("search_notes", {"subject": "CS501", "query": "deadlock"}),
+                           ("set_question_status", {"question_id": qid, "status": "rejected"})):
+            r = call(name, args)
+            assert r.is_error and "not found" in r.content[0].text, name
+        assert call("subject_overview", {"subject": "MA101"}).structured_content["code"] == "MA101"
+        made = call("create_subject", {"name": "Class 8 Science"}).structured_content
+        assert service.get_subject(made["code"]).created_by == 2      # code made from the name, owned by them
+    finally:
+        mcp_server.TEACHER.reset(token)
+    assert service.list_questions("CS501")[0]["status"] != "rejected"
+
+
 def test_create_subject_rejects_duplicates():
     assert call("create_subject", {"code": "ma101", "name": "Maths"}).structured_content["code"] == "MA101"
     assert call("create_subject", {"code": "MA101", "name": "Maths"}).is_error
@@ -308,8 +327,8 @@ def test_http_requires_faculty_token_or_admin_key(monkeypatch):
     monkeypatch.setenv("STUDY_ADMIN_KEY", "uni-key")
     auth.register("Dr Rao", "rao@uni.edu", "a-long-password", "uni-key")
     token, _ = auth.login("rao@uni.edu", "a-long-password")
-    assert mcp_server.actor_for_token(token) == "Dr Rao"
-    assert mcp_server.actor_for_token("uni-key") == "university admin key"
+    assert mcp_server.actor_for_token(token) == ("Dr Rao", 1)
+    assert mcp_server.actor_for_token("uni-key") == ("admin key", None)
     assert mcp_server.actor_for_token("wrong") is None
 
     with TestClient(mcp_server.http_app(), base_url="http://127.0.0.1:8765") as client:

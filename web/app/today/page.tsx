@@ -553,7 +553,7 @@ function PastExam({ past, onDone }: { past: PastQuestion; onDone: () => void }) 
                   ))}
                 </ul>
               ) : (
-                <p className="mt-1 font-semibold">{compare.summary || "Your faculty hasn't added key points for this topic yet."}</p>
+                <p className="mt-1 font-semibold">{compare.summary || "Your teacher hasn't added key points for this topic yet."}</p>
               )}
               <p className="mt-2 text-sm font-semibold text-ink-soft">Missed one? That&apos;s the one to remember for the exam.</p>
             </div>

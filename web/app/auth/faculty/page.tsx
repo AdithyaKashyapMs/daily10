@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { api } from "@/lib/api";
@@ -10,9 +10,14 @@ import AuthShell from "@/components/AuthShell";
 export default function FacultyLogin() {
   const router = useRouter();
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [form, setForm] = useState({ name: "", email: "", password: "", department: "CSE", invite_code: "" });
+  const [form, setForm] = useState({ name: "", email: "", password: "", department: "", invite_code: "" });
+  // A sign-up code is asked for only if the institution running this server set one.
+  const [codeRequired, setCodeRequired] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    api.signupInfo().then((r) => setCodeRequired(r.code_required)).catch(() => {});
+  }, []);
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
 
   async function submit(e: React.FormEvent) {
@@ -34,10 +39,10 @@ export default function FacultyLogin() {
     <AuthShell
       block="block-sky"
       pose="papers"
-      bubble={mode === "login" ? "Got new notes for me?" : "Welcome to the faculty room!"}
-      tagline="Upload notes once. Every student in your class gets a daily plan."
-      title={mode === "login" ? "University login" : "Create faculty account"}
-      subtitle="For faculty and university staff."
+      bubble={mode === "login" ? "Got new notes for me?" : "Welcome, teacher!"}
+      tagline="Upload your notes once. Share a link, and every student gets a daily plan."
+      title={mode === "login" ? "Teacher login" : "Create a teacher account"}
+      subtitle="For college lecturers, school teachers and private tutors."
     >
       <div className="mb-5 flex gap-2" role="tablist">
         <button role="tab" aria-selected={mode === "login"} onClick={() => setMode("login")} className="tab">Log in</button>
@@ -46,32 +51,26 @@ export default function FacultyLogin() {
       {error && <p className="alert alert-error mb-4" role="alert">{error}</p>}
       <form onSubmit={submit} className="space-y-4">
         {mode === "register" && (
-          <div className="grid gap-4 sm:grid-cols-[1fr_8rem]">
-            <div>
-              <label htmlFor="f-name" className="label">Full name</label>
-              <input id="f-name" value={form.name} onChange={set("name")} required className="input" placeholder="Dr. Meera Rao" />
-            </div>
-            <div>
-              <label htmlFor="f-dept" className="label">Department</label>
-              <input id="f-dept" value={form.department} onChange={set("department")} className="input" />
-            </div>
+          <div>
+            <label htmlFor="f-name" className="label">Your name</label>
+            <input id="f-name" value={form.name} onChange={set("name")} required className="input" placeholder="Meera Rao" />
+            <p className="hint">Students see this on your invite link.</p>
           </div>
         )}
         <div>
-          <label htmlFor="f-email" className="label">College email</label>
-          <input id="f-email" type="email" autoComplete="email" value={form.email} onChange={set("email")} required className="input" placeholder="you@college.edu" />
+          <label htmlFor="f-email" className="label">Email</label>
+          <input id="f-email" type="email" autoComplete="email" value={form.email} onChange={set("email")} required className="input" placeholder="you@example.com" />
         </div>
         <div>
           <label htmlFor="f-password" className="label">Password</label>
           <input id="f-password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} value={form.password} onChange={set("password")} required minLength={mode === "register" ? 10 : undefined} className="input" />
           {mode === "register" && <p className="hint">At least 10 characters. A short phrase is easiest to remember.</p>}
-          {mode === "register" && <p className="hint">At least 8 characters.</p>}
         </div>
-        {mode === "register" && (
+        {mode === "register" && codeRequired && (
           <div>
-            <label htmlFor="f-invite" className="label">University invite code</label>
-            <input id="f-invite" value={form.invite_code} onChange={set("invite_code")} className="input" />
-            <p className="hint">Your college admin shares this, so only staff can create faculty accounts.</p>
+            <label htmlFor="f-invite" className="label">Teacher sign-up code</label>
+            <input id="f-invite" value={form.invite_code} onChange={set("invite_code")} required className="input" />
+            <p className="hint">Whoever runs Daily 10 for your institution shares this.</p>
           </div>
         )}
         <button type="submit" disabled={loading} className="btn btn-sky btn-block btn-lg">

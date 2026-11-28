@@ -95,7 +95,7 @@ def test_api_student_library():
     subject()
     c = TestClient(main.app)
     c.post("/study/students/auth/register", json={"email": "asha@x.in", "name": "Asha", "password": PW})
-    c.post("/study/students/me/enroll", json={"subject_code": "CS501", "exam_date": str(TODAY + timedelta(days=60))}, headers=CSRF)
+    c.post("/study/students/me/join", json={"invite_code": service.invite_code("CS501"), "exam_date": str(TODAY + timedelta(days=60))}, headers=CSRF)
     tid = c.get("/study/students/me/topics").json()[0]["topics"][0]["id"]
     assert c.get(f"/study/students/me/topics/{tid}").json()["id"] == tid
     assert c.get("/study/students/me/search?q=deadlock").json()[0]["subject"] == "CS501"

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from daily10 import content, service, vision
-from tests.conftest import fresh_database
+from tests.conftest import fresh_database, trusted_client
 from tests.test_study import NOTES
 
 
@@ -72,11 +72,11 @@ def test_scanned_pdf_pages_are_read_as_images(tmp_path, pages):
     assert len(pages) == 2 and "Banker" in text
 
 
-def test_photos_uploaded_together_become_one_set_of_notes(pages):
+def test_photos_uploaded_together_become_one_set_of_notes(pages, monkeypatch):
     from daily10 import main
 
     service.create_subject("cs501", "Operating Systems", "CSE", 5)
-    c = TestClient(main.app)
+    c = trusted_client(monkeypatch)
     files = [("files", (f"IMG_{i}.jpg", image("JPEG"), "image/jpeg")) for i in range(3)]
     assert c.post("/study/subjects/CS501/notes", files=files).json()["topics_added"] >= 1
     sources = {t["source"] for t in service.topic_overview("CS501")}
@@ -95,5 +95,5 @@ def test_an_unreadable_image_is_a_clear_error(monkeypatch):
 
     service.create_subject("cs501", "Operating Systems", "CSE", 5)
     monkeypatch.setattr(vision, "reader", lambda jpeg: "  ")
-    r = TestClient(main.app).post("/study/subjects/CS501/notes", files=[("files", ("blank.png", image(), "image/png"))])
+    r = trusted_client(monkeypatch).post("/study/subjects/CS501/notes", files=[("files", ("blank.png", image(), "image/png"))])
     assert r.status_code == 422 and "blank.png" in r.json()["detail"]

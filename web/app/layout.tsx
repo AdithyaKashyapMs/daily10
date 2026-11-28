@@ -10,7 +10,7 @@ import { THEME_SCRIPT } from "@/lib/theme";
 
 export const metadata: Metadata = {
   title: "Daily 10 - Ten minutes a day, no exam panic",
-  description: "Your syllabus in ten-minute daily sessions, built from your own college notes and past papers.",
+  description: "Your syllabus in ten-minute daily sessions, built from your teacher's own notes and past papers.",
   manifest: "/manifest.webmanifest",
   appleWebApp: { capable: true, title: "Daily 10", statusBarStyle: "default" },
   icons: { icon: "/icons/icon-192.png", apple: "/icons/apple-touch-icon.png" },

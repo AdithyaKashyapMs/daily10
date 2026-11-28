@@ -177,10 +177,10 @@ def test_dev_mode_logs_the_link_but_production_refuses(monkeypatch, caplog):
 def test_production_checks(monkeypatch):
     monkeypatch.delenv("STUDY_DATABASE_URL", raising=False)
     monkeypatch.delenv("STUDY_STUDENT_EMAIL_DOMAINS", raising=False)
-    assert len(config.production_problems()) == 4
-    monkeypatch.setenv("STUDY_ADMIN_KEY", "k")
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    # Open teacher sign-up and any student email are fine (courses are private, joined by invite).
+    assert len(config.production_problems()) == 2
     monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
-    monkeypatch.setenv("STUDY_STUDENT_EMAIL_DOMAINS", "uvce.ac.in")
     monkeypatch.setenv("STUDY_DATABASE_URL", "postgresql+psycopg://u:p@db/daily10")
     assert config.production_problems() == []
 

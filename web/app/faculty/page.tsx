@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, type Subject } from "@/lib/api";
 import { useFaculty } from "@/lib/session";
@@ -11,8 +12,9 @@ const BLOCKS = ["block-sky", "block-tomato", "block-mint", "block-plum", "block-
 
 export default function FacultyHome() {
   const me = useFaculty();
+  const router = useRouter();
   const [subjects, setSubjects] = useState<Subject[] | null>(null);
-  const [form, setForm] = useState({ code: "", name: "", department: "", semester: 5, exam_date: "" });
+  const [form, setForm] = useState({ code: "", name: "", exam_date: "" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -27,9 +29,6 @@ export default function FacultyHome() {
   useEffect(() => {
     load();
   }, [load]);
-  useEffect(() => {
-    if (me) setForm((f) => ({ ...f, department: f.department || me.department }));
-  }, [me]);
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
@@ -37,9 +36,9 @@ export default function FacultyHome() {
     setBusy(true);
     setError("");
     try {
-      await api.createSubject({ ...form, exam_date: form.exam_date || null });
-      setForm({ ...form, code: "", name: "", exam_date: "" });
-      await load();
+      const made = await api.createSubject({ ...form, exam_date: form.exam_date || null });
+      setForm({ code: "", name: "", exam_date: "" });
+      router.push(`/faculty/${made.code}/upload`);   // next step: add the notes
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -50,7 +49,7 @@ export default function FacultyHome() {
   return (
     <FacultyShell>
       <h1 className="font-display text-3xl font-semibold tracking-tight">Hi, {me?.name.split(" ").slice(0, 2).join(" ") ?? "…"}</h1>
-      <p className="mt-1 font-semibold text-ink-soft">Your subjects. Upload notes, approve questions, and every enrolled student gets a daily plan.</p>
+      <p className="mt-1 font-semibold text-ink-soft">Your courses. Upload notes, share the invite link, and every student who joins gets a daily plan.</p>
       {error && <p className="alert alert-error mt-4">{error}</p>}
 
       <div className="mt-6 grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
@@ -63,38 +62,29 @@ export default function FacultyHome() {
             <div className="p-5">
               <h2 className="font-display text-2xl font-extrabold leading-tight">{s.name}</h2>
               <p className="mt-1 font-semibold text-ink-soft">
-                {s.department || "—"} · Sem {s.semester || "—"} · {s.topics} topic{s.topics === 1 ? "" : "s"}
+                {s.topics} topic{s.topics === 1 ? "" : "s"}{s.exam_date ? ` · exam ${new Date(s.exam_date + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : ""}
               </p>
             </div>
           </Link>
         ))}
 
         <form onSubmit={create} className="sticker-lg flex flex-col gap-3 border-dashed bg-sun-soft p-5">
-          <h2 className="font-display text-2xl font-extrabold">➕ New subject</h2>
-          <div className="grid grid-cols-[7rem_1fr] gap-3">
-            <div>
-              <label htmlFor="n-code" className="label">Code</label>
-              <input id="n-code" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} required className="input" placeholder="21CS53" />
-            </div>
-            <div>
-              <label htmlFor="n-sem" className="label">Semester</label>
-              <input id="n-sem" type="number" min={1} max={8} value={form.semester} onChange={(e) => setForm({ ...form, semester: Number(e.target.value) })} className="input" />
-            </div>
-          </div>
+          <h2 className="font-display text-2xl font-extrabold">➕ New course</h2>
           <div>
             <label htmlFor="n-name" className="label">Name</label>
-            <input id="n-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required className="input" placeholder="Database Management Systems" />
+            <input id="n-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required minLength={2} className="input" placeholder="Class 8 Maths, or Database Systems" />
           </div>
           <div>
-            <label htmlFor="n-dept" className="label">Department</label>
-            <input id="n-dept" value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} className="input" />
+            <label htmlFor="n-code" className="label">Short code (optional)</label>
+            <input id="n-code" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} maxLength={32} className="input" placeholder="e.g. 21CS53" />
+            <p className="hint">Leave it empty and one is made for you.</p>
           </div>
           <div>
             <label htmlFor="n-exam" className="label">Exam date (optional)</label>
             <input id="n-exam" type="date" value={form.exam_date} onChange={(e) => setForm({ ...form, exam_date: e.target.value })} className="input" />
             <p className="hint">Set it once and every student&apos;s plan follows it. You can change it later.</p>
           </div>
-          <button type="submit" disabled={busy || !me} className="btn btn-primary">{busy ? "Creating…" : "Create subject"}</button>
+          <button type="submit" disabled={busy || !me} className="btn btn-primary">{busy ? "Creating…" : "Create course"}</button>
         </form>
       </div>
     </FacultyShell>

@@ -1,10 +1,11 @@
 """
-Faculty accounts: email + password, and login tokens.
+Teacher accounts (college faculty or private tutors): email + password, and login tokens.
 
 Passwords are hashed with scrypt (Python standard library, memory-hard) and a random salt.
 Login returns a random token; the database stores only its SHA-256, and tokens expire after
-TOKEN_DAYS. Registering needs the university's invite code (STUDY_ADMIN_KEY), so only staff
-the university gives the code to can create faculty accounts.
+TOKEN_DAYS. Anyone can sign up as a teacher: each teacher manages only their own courses
+(access.py), and students join a course only through its invite link. An institution can still
+limit sign-up to its staff by setting a sign-up code (STUDY_ADMIN_KEY).
 
 Password guessing is limited: FAILS_PER_EMAIL wrong passwords per account and FAILS_PER_IP per
 client IP per WINDOW_MINUTES; a successful login resets the account's count. An unknown email
@@ -66,7 +67,7 @@ def any_faculty() -> bool:
 def register(name: str, email: str, password: str, invite: str | None, department: str = "") -> Faculty:
     expected = invite_code()
     if expected and not hmac.compare_digest(invite or "", expected):
-        raise AuthError("Wrong university invite code.")
+        raise AuthError("Wrong teacher sign-up code.")
     if len(password) < MIN_PASSWORD:
         raise ValueError(f"Password must be at least {MIN_PASSWORD} characters.")
     email = email.strip().lower()

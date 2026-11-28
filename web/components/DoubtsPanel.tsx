@@ -79,7 +79,7 @@ export default function DoubtsPanel() {
             <span className="grid h-8 w-8 place-items-center rounded-full bg-plum-soft text-plum"><Icon name="sparkle" size={17} /></span>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold leading-tight">Ask a doubt</p>
-              <p className="truncate text-xs text-ink-soft">{context ? `Looking at: ${context.topic}` : "Answers from your college's notes"}</p>
+              <p className="truncate text-xs text-ink-soft">{context ? `Looking at: ${context.topic}` : "Answers from your teacher's notes"}</p>
             </div>
             <Link href="/assistant" onClick={() => setOpen(false)} className="rounded-lg p-2 text-ink-soft hover:bg-paper" aria-label="Open full screen" title="Full screen">
               <Icon name="expand" size={17} />
